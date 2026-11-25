@@ -113,6 +113,7 @@ kbd {
 .btn-secondary { background: var(--panel); color: var(--text); }
 .btn-small { min-height: 30px; padding: .3rem .65rem; font-size: .72rem; }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
+.btn .gh-mark { flex: none; }
 
 /* Labels */
 .kicker {
