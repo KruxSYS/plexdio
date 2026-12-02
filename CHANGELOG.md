@@ -10,6 +10,39 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+### Added
+
+- **Plexdio for Linux (x86_64).** A tarball with the binary, a `.desktop` entry, an icon and an
+  `install.sh` / `install.sh --uninstall` pair. Runs on glibc 2.30+, X11 and Wayland, and plays
+  through ALSA (PipeWire/PulseAudio included through their ALSA plugin). Single instance (a second
+  launch raises the running window) and "Start with system" through XDG autostart. No tray, no
+  self-update and no portable mode; closing the window quits.
+- **Plexdio for Android (8.0+).** A signed APK with `arm64-v8a` and `x86_64` libraries. Sign in with
+  the Plex PIN flow (the browser opens through an Intent), browse, search with the on-screen
+  keyboard, and play with a foreground media session: notification, lock-screen and headset
+  controls, audio focus, headphone-unplug pause, and playback with the screen off. Back closes
+  sheets and pages, then leaves the task with the music still playing; signing out stops the service.
+  No tray, mini-player, Discord, autostart or self-update.
+- **Touch-first layout** for phones and tablets: bottom navigation (a rail in landscape), mini bar
+  and Now Playing/Queue/Lyrics sheets, 64 dp rows, 48 dp targets, ⋮ action sheets, long-press
+  multi-select and playlist Edit mode with drag handles. Android always uses it; `--touch` /
+  `PLEXDIO_TOUCH=1` enables it on the desktop for development.
+- **Build:** `./build.sh linux`, `./build.sh android` and `./build.sh all`;
+  `tools/setup-android.sh` installs the pinned SDK, NDK, Rust targets and cargo-ndk. APK signing
+  reads `PLEXDIO_KEYSTORE`, `PLEXDIO_KEYSTORE_PASS`, `PLEXDIO_KEY_ALIAS` and `PLEXDIO_KEY_PASS`.
+- A headless touch-layout test that renders every touch screen at 412×915 and 915×412 and fails on
+  any target under 48 dp.
+
+### Changed
+
+- Platform features are selected per OS (`platform::caps`): Settings hides tray, autostart, Discord,
+  mini-player and update rows where the platform cannot honour them, and About names the platform's
+  install mode.
+- On Linux and Android the Plex sign-in token is a file only the user can read (mode 0600); on
+  Windows it is still the Credential Manager with the DPAPI file fallback.
+- The Linux development build now plays through ALSA instead of a null sink. Windows behaviour and
+  the release exe's imports are unchanged.
+
 ## [0.1.0] - 2026-11-25
 
 The first release published on [plexdio.kruxsys.com](https://plexdio.kruxsys.com). Plexdio is in development:

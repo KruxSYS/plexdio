@@ -15,7 +15,7 @@
   &nbsp;by <a href="https://kruxsys.com/"><b>KruxSYS</b></a>
 </p>
 
-<p align="center"><b>A small, native Windows music player for Plex.</b></p>
+<p align="center"><b>A small, native music player for Plex — Windows, Linux and Android.</b></p>
 
 <p align="center">
   <a href="https://kruxsys.com/projects/plexdio/"><img src="https://img.shields.io/badge/status-in%20development-ffb547?style=flat-square&labelColor=0c1016" alt="Status: in development"></a>
@@ -24,6 +24,8 @@
   <a href="https://plexdio.kruxsys.com/download"><img src="https://img.shields.io/badge/download-plexdio.kruxsys.com-22d3ee?style=flat-square&labelColor=0c1016" alt="Download from plexdio.kruxsys.com"></a>
   <a href="https://plexdio.kruxsys.com/changelog"><img src="https://img.shields.io/badge/version-0.1.0-2a3442?style=flat-square&labelColor=0c1016" alt="Version 0.1.0"></a>
   <img src="https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-2a3442?style=flat-square&labelColor=0c1016" alt="Windows 10 and 11, x64">
+  <img src="https://img.shields.io/badge/Linux-x64%20tarball-2a3442?style=flat-square&labelColor=0c1016" alt="Linux x64 tarball">
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20APK-2a3442?style=flat-square&labelColor=0c1016" alt="Android 8.0 and later, APK">
 </p>
 
 <p align="center">
@@ -35,10 +37,13 @@
   <a href="https://github.com/KruxSYS/plexdio">Source</a>
 </p>
 
-Plexdio is a small, native Windows 10/11 x64 music player for Plex, a lean alternative to Plexamp.
-It is one self-contained exe (about 25 MB, most of it Ride's beat-tracking model) with no
-runtime and no Electron, shipped as an **installer** and a **portable zip** on
-[plexdio.kruxsys.com](https://plexdio.kruxsys.com/download), and it keeps itself up to date.
+Plexdio is a small, native music player for Plex, a lean alternative to Plexamp. One Rust codebase
+builds for three platforms: on **Windows 10/11 x64** it is one self-contained exe (about 25 MB, most
+of it Ride's beat-tracking model) with no runtime and no Electron, shipped as an **installer** and a
+**portable zip**; on **Linux x86_64** it is a tarball (glibc 2.30 or newer, X11 or Wayland); and on
+**Android 8.0+** it is a signed APK with a **touch-first layout**. Packages are on
+[plexdio.kruxsys.com](https://plexdio.kruxsys.com/download). The Windows build keeps itself up to
+date; the Linux and Android builds are updated by replacing the package.
 
 *Formerly **Plexify**, then briefly **PlexDio**. Settings, the library cache, the saved sign-in and the start-with-Windows
 entry carry over automatically on first start.*
@@ -82,7 +87,8 @@ Sound Scope:
 
 - **Sign in** with the Plex PIN flow: the code is shown in the app, the browser opens the
   plex.tv page, and the token is stored in the Windows Credential Manager (DPAPI-encrypted
-  file as a fallback).
+  file as a fallback). On Linux and Android it is a file only your user can read (mode 0600),
+  in the config folder or the app's private storage respectively.
 - **Pick a server and library**: every connection of a server is raced and ranked
   (local > remote > relay), dead connections are skipped, the choice is remembered. The
   sidebar shows the open library and server and switches between them.
@@ -166,6 +172,13 @@ Sound Scope:
   resolution change, an unplugged monitor or waking from sleep strands them, and keyboard
   shortcuts (`Space`, arrows, `Ctrl+←/→`,
   `Ctrl+↑/↓`, `Ctrl+M`, `Ctrl+F`).
+- **Touch-first layout** on Android (and `--touch` anywhere): bottom navigation, a mini bar and a
+  Now Playing sheet, 64 dp rows, 48 dp targets, ⋮ action sheets, long-press multi-select and
+  swipe-down sheets; a navigation rail and wider grids in landscape and on tablets. See
+  [Touch layout](#touch-layout).
+- **Android background playback**: a media session in a foreground service keeps the music going
+  with the screen off and in other apps, with a notification, lock-screen and headset controls,
+  audio-focus and headphone-unplug handling.
 - **Settings**, as cards of rows with switches: streaming quality (original or a bitrate cap
   via the transcoder), crossfade, normalisation, autoplay, the equaliser, window behaviour,
   Discord, zoom, visualiser, downloads, image and audio cache sizes with usage and clear
@@ -273,7 +286,7 @@ Ride in a hover ship, a car or a plane:
 
 ![The hover ship, the car and the plane on a loud stretch](docs/ride-craft.png)
 
-## Install, update and uninstall
+## Install, update and uninstall (Windows)
 
 Download from **[plexdio.kruxsys.com/download](https://plexdio.kruxsys.com/download)** (Windows 10/11 x64).
 Both packages hold the same `plexdio.exe`; the files are not code-signed, so SmartScreen may warn on first
@@ -309,12 +322,95 @@ match the manifest. A failed update offers the download page. Automatic checks f
 only); nothing blocks start-up or playback. `--update-url URL` or `PLEXDIO_UPDATE_URL` points the app at
 another server (staging, `mockplex --releases`). Privacy: [plexdio.kruxsys.com/privacy](https://plexdio.kruxsys.com/privacy).
 
+## Linux
+
+`Plexdio-<ver>-linux-x64.tar.gz` holds the binary, a `.desktop` entry, the icon, `install.sh` and
+this README's Linux notes. Unpack it and run `./plexdio`, or `./install.sh` to install for your
+user (`~/.local/bin`, app menu entry and icon); `./install.sh --uninstall` removes those and keeps
+your data.
+
+- **Requirements:** x86_64, glibc **2.30** or newer (Ubuntu 20.04, Debian 11, Fedora 32 and later),
+  X11 or Wayland, and ALSA (`libasound.so.2`; PipeWire and PulseAudio systems get it from the ALSA
+  plugin they install by default). Choosing another output device uses the ALSA device list.
+- **Where things are kept:** `~/.config/Plexdio` (settings and the Plex sign-in token, mode 0600, not
+  encrypted) and `~/.cache/Plexdio` (library cache, artwork, audio cache, downloads, logs). Settings →
+  *Start with system* writes `~/.config/autostart/plexdio.desktop`.
+- **Differences from Windows:** there is no tray icon, so closing the window quits; there are no
+  self-updates (Settings → About links to the download page) and no portable mode. A second launch
+  raises the running window rather than starting another copy. Discord and the mini-player work,
+  the latter without always-on-top (most Wayland compositors ignore it).
+- **Verified:** the tarball's binary on clean Ubuntu 20.04/22.04/24.04, Debian 12 and Fedora
+  containers (screenshots and exit status), on X11 (sign-in, browsing, playback, output-device
+  switching) and in a headless Wayland session (`labwc`/wlroots: title bar, minimise/restore, clean
+  exit). Real sound was proven by pointing ALSA's default and a second device at files and watching
+  the sample stream move at playback speed when the output was switched. Debian 11's container
+  image could not be built (EOL repositories), so 2.30 (the newest symbol version the binary needs;
+  it is linked against 2.31) is the floor here rather than a separately verified run.
+
+## Android
+
+`Plexdio-<ver>-android.apk` targets Android 8.0 (API 26) and later and contains `arm64-v8a` and
+`x86_64` (emulator) libraries. The APK currently in `dist/` is signed with a local **Android debug
+key** (the build falls back to it when `PLEXDIO_KEYSTORE` is unset); see [Build](#build) for the
+release-key variables. An APK signed with a different key cannot update one already installed.
+
+- **Install:** allow installation from unknown sources (or use `adb install`) and open the APK. It is
+  not on Google Play or F-Droid yet.
+- **Permissions:** internet and network state; notifications (Android 13+ asks once — the playback
+  notification, lock-screen and media controls need it); a foreground service, declared as
+  `mediaPlayback`, for background playback; a wake lock while playing. There is no storage
+  permission: settings, cache and downloads live in the app's private storage, and the app never
+  reads your music files (it streams and downloads through Plex).
+- **Playback** continues in the background and with the screen off. The notification (and the media
+  card on the lock screen and in the system media panel) shows the song and has previous, play/pause
+  and next; headset buttons and other apps' media controls work through the media session. Losing
+  audio focus, unplugging headphones or another app taking over pauses it. Signing out stops playback
+  and removes the notification.
+- **Back** closes the action sheet or dialog, then the Queue/Lyrics sheet, then the Now Playing
+  sheet, then goes back a page; at the root it leaves the task, with playback continuing.
+- **Differences from Windows:** no tray, mini-player, Discord, autostart or self-updates (install a
+  new APK). "Display" replaces the window-behaviour settings, and Settings → *Text size* (100–130 %)
+  replaces the desktop zoom. Updates are the APK's business, so the update card is hidden.
+- **Verified:** an x86_64 emulator (API 36) only: build, signature (`apksigner`), badging (`aapt2`),
+  Gradle lint, install and launch, sign-in through the mock server with the browser hand-off, Home,
+  album, artist, now playing, notification and media controls (including screen-off playback with
+  the position advancing), the on-screen keyboard in Search, the Back sequence, rotation to
+  landscape and back, and sign-out. The arm64 build is compiled and signed but has **not** been run
+  on a real phone.
+
+## Touch layout
+
+The phone layout is not the desktop layout squeezed onto a small screen. Screenshots are rendered
+from the desktop build with `--touch` at phone sizes (the Android emulator runs the same code):
+
+| | |
+|---|---|
+| ![Touch Home: the bottom navigation under recently added and made-for-you card rows](docs/touch-portrait-home.png) | ![Touch album page with a stacked hero and 64 dp rows](docs/touch-portrait-album.png) |
+| **Now Playing sheet** | **Landscape** |
+| ![Now Playing sheet with large art and a full set of transport controls](docs/touch-portrait-now-playing.png) | ![Landscape layout with a navigation rail and a two-column now playing sheet](docs/touch-landscape-now-playing.png) |
+| **Multi-select** | **Playlist editing** |
+| ![Multi-select with a selection bar](docs/touch-portrait-multi-select.png) | ![Playlist edit mode with drag handles](docs/touch-portrait-playlist-edit.png) |
+
+- A 64 dp bottom bar switches Home, Search, Library, Playlists and Settings; in landscape and on
+  tablets (600 dp or wider) it becomes a 72 dp rail on the left.
+- The mini bar above the navigation opens the Now Playing sheet (swipe down or Back closes it);
+  Queue and Lyrics open as full-screen sheets. Song actions are the same list as the desktop
+  right-click menu, shown as a bottom action sheet with 48 dp rows.
+- Track rows are 64 dp: art, title and artist, plus album (600 dp or wider) and duration
+  (480 dp or wider) and a ⋮ button. Tapping a row plays it; long-pressing selects and enters
+  multi-select with the usual bar. Grids show 2 columns at phone widths, 3 on a 600 dp tablet.
+- Every target is at least 48 dp: `tests/touch_layout.rs` renders the real app headlessly at
+  412×915 and 915×412 against the mock server and fails on any smaller interactive rect or a row
+  under 56 dp. Android always uses this layout; `--touch` or `PLEXDIO_TOUCH=1` on the desktop does
+  the same for development and these screenshots.
+
 ## Status
 
-**In development.** Tested against **mockplex**, the mock Plex server in this repository, under
-Wine and on a real Windows 11 VM. **It has never talked to a real Plex server or plex.tv.** Cast
-is experimental, and real audio output has not been checked (there is no audio device in Wine or
-the test VM).
+**In development.** Tested against **mockplex**, the mock Plex server in this repository, on
+Windows (Wine and a real Windows 11 VM), Linux (X11 and Wayland) and an Android emulator. **It has
+never talked to a real Plex server or plex.tv.** Cast is experimental. On Windows real audio output
+has not been checked (there is no audio device in Wine or the VM); on Linux it was checked through
+ALSA file captures, and on Android the emulator's audio device was not listened to.
 
 | Area | Verified |
 |---|---|
@@ -349,7 +445,13 @@ the test VM).
 | Installing over a running Plexdio (in the tray, close-to-tray on; `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`) | ✅ Windows 11 VM: the Restart Manager finds it and asks it to close; Plexdio treats that as a window close and stays in the tray, so after Restart Manager's 30 s timeout setup ends it (`Shutting down applications using our files. (forced)`), installs, and `[Run]` starts it again (new process). Settings intact. App updates don't hit the wait: the app quits itself before the setup runs |
 | All-users install (`/ALLUSERS`, elevated) | ✅ Windows 11 VM: `C:\Program Files\Plexdio`, HKLM Add/Remove Programs entry (Plexdio 0.1.0, KruxSYS), common Start menu link; silent uninstall removes all three and keeps user data |
 | Website: pages, empty state, manifests, downloads with matching SHA-256, headers | ✅ staging stack (curl + Playwright, desktop and mobile) |
-| Real audio output | ❌ no audio device in Wine or the VM (null sink path) |
+| Linux build: tarball, glibc 2.30, X11 + Wayland, ALSA output and device switching | ✅ clean Ubuntu 20.04/22.04/24.04, Debian 12, Fedora containers; headless labwc session; ALSA captures piped to files |
+| Linux single instance (second launch raises the window) and XDG autostart | ✅ unit tests + Xvfb :77 |
+| Touch layout: bottom nav and rail, sheets, action sheets, long-press select, Edit mode, 48 dp targets | ✅ `tests/touch_layout.rs` at 412×915 and 915×412 + desktop `--touch` screenshots |
+| Android APK: build, sign, install, launch, sign-in, browse, play | ✅ x86_64 emulator (API 36); arm64 compiled and signed, not run on a phone |
+| Android media session, notification, headset/media controls, focus loss, screen-off playback, sign-out teardown | ✅ emulator (`dumpsys media_session`, notification shade, screen off) |
+| Android on-screen keyboard, Back sequence, rotation, text size | ✅ emulator + logcat free of panics/ANRs |
+| Real audio output | ❌ no audio device in Wine or the VM (null sink path); Linux checked through ALSA file captures; Android emulator audio not listened to |
 | Real Discord client, Windows live-resize, title bar drag/snap on Windows | ❌ not checked on a real Windows desktop yet |
 | Real Plex account, real server, Plex Pass sonic data | ❌ not available in this environment |
 | plexdio.kruxsys.com itself (DNS, TLS, proxy), updates from the live site | ❌ not live yet: the service awaits the operator's Apply, and 0.1.0 is published into the live volume after that (`./build.sh publish`) |
@@ -363,6 +465,12 @@ the test VM).
 - The beta channel fetched from the app: only the server side (`?channel=beta` manifests) was checked.
 - A graceful close of a running Plexdio by the installer (it is ended after the Restart Manager timeout,
   see above); a once-a-day recheck over real time (unit-tested only).
+- Android on a real phone (only the x86_64 emulator ran; the arm64 library is built and signed), a
+  real Android audio output path (Oboe/AAudio on a phone), and Google Play/F-Droid distribution.
+- A real desktop Wayland session with a compositor other than labwc, and the Linux build on a
+  distro older than Ubuntu 20.04 (it is linked against glibc 2.31, but that was not run).
+- MPRIS on Linux (not implemented) and global media keys under Wayland (compositors do not offer
+  them without a portal; keyboard shortcuts inside the window work).
 
 The update acceptance run on the VM used a local `mockplex --releases` server instead of the
 staging site (the VM cannot reach the Docker host), a throwaway 0.1.1 built from a temporary
@@ -371,22 +479,49 @@ project's pipeline notes.
 
 ## Build
 
-Requirements: Rust stable with the `x86_64-pc-windows-gnu` target and a MinGW-w64 linker.
-SQLite is compiled in; there is nothing else to install.
+Requirements: Rust stable. Windows needs the `x86_64-pc-windows-gnu` target and a MinGW-w64
+linker; Linux needs `zig` + `cargo-zigbuild` and the ALSA headers (`libasound2-dev`); Android needs
+the SDK/NDK and cargo-ndk from `tools/setup-android.sh`. SQLite is compiled in; there is nothing
+else to install.
 
 ```sh
 ./build.sh          # release build -> dist/plexdio.exe (+ dist/plexdio.ico)
+./build.sh linux    # -> dist/Plexdio-<ver>-linux-x64.tar.gz (+ .sha256)
+./build.sh android  # -> dist/Plexdio-<ver>-android.apk (+ .sha256)
+./build.sh all      # dist + linux + android
 ./build.sh release  # installer + portable zip + manifests (see Releasing)
 ./build.sh test     # or: cargo test --workspace
 make dist           # same as ./build.sh
 ```
 
+`./build.sh linux` uses `cargo zigbuild --target x86_64-unknown-linux-gnu.2.31` and prints the
+newest glibc symbol version the binary needs (the README quotes it); the tarball is built from
+`packaging/linux/` (`plexdio.desktop`, `install.sh`, `README.txt`).
+
+`./build.sh android` runs `cargo ndk` for `arm64-v8a` and `x86_64`, bundles `libc++_shared.so`,
+and lets Gradle (`android/`, AGP 8.13, Java only — no Kotlin or AndroidX) assemble the signed
+release APK. Signing keys come from the environment; without them the build uses a local debug key:
+
+```sh
+export PLEXDIO_KEYSTORE=/path/to/plexdio-release.jks
+export PLEXDIO_KEYSTORE_PASS=...        # also the key password unless PLEXDIO_KEY_PASS is set
+export PLEXDIO_KEY_ALIAS=plexdio
+export PLEXDIO_KEY_PASS=...             # optional
+```
+
+See [`.env.example`](.env.example) for the same variables (`.env` itself is git-ignored). The release
+keystore must be backed up: Android only accepts an update signed with the same key. `tools/setup-android.sh`
+installs the pinned SDK platform 36, build-tools 36.1.0, NDK 28.2.13676358, the two Rust targets and
+cargo-ndk 3.5.4, then prints the environment to export (`eval "$(tools/setup-android.sh --env)"`).
+
 `build.sh` prints the size and the DLL import table; it must list only system DLLs
 (`KERNEL32`, `USER32`, `GDI32`, `ole32`, `combase`, `ws2_32`, `bcryptprimitives`, …) and no
 `libgcc_s_seh-1.dll` / `libwinpthread-1.dll` / `msvcp*.dll`.
 
-The app also builds and runs natively on Linux for development (`cargo run -p plexdio`);
-every Windows-specific module has a no-op stub.
+The app also builds and runs natively on Linux (`cargo run -p plexdio`, the same code as the
+tarball) and on Android through `crates/plexdio-android` (the cdylib JNI entry point). Platform
+features are gated on `platform::caps()`; every Windows-specific module has a stub elsewhere and
+`platform/linux.rs` / `platform/android/` hold the Linux and Android integrations.
 
 Release profile: `opt-level="z"`, fat LTO, one codegen unit, stripped, static C runtime.
 
@@ -411,6 +546,13 @@ names and the manifests all take it from there.
 
    It refuses a version that is already in `releases/`, a version without a CHANGELOG section, and
    publishing a version the volume already has. A published version is never replaced: bump instead.
+
+   The Linux and Android packages are built separately (`./build.sh linux`, `android`) and land in
+   `dist/`, but the release step does not yet copy them into `releases/`, the volume or the update
+   manifests, and the download page still lists only the Windows packages. Adding the tarball and APK
+   (with their SHA-256 sums and a per-platform manifest/download page) is the documented follow-up.
+   The APK signing key is not in the repository: `PLEXDIO_KEYSTORE` points at it and it must be kept
+   and backed up, because Android only accepts updates signed with the same key.
 3. Website changes (pages, nginx) go live with `propose_service_update`; the operator applies it.
    Release files don't need a deploy: `./build.sh publish [--volume NAME]` copies a staged version into
    the volume, and the site serves it at once (manifests are `no-cache`). Staging uses
@@ -466,7 +608,10 @@ a couple of polls and serves a JSON Plex API on both the plex.tv and the PMS pat
 `--manual-approve`, `--no-sonic` (exercise the radio fallback), `--quiet`.
 
 `mockplex.exe` is also cross-compiled (`cargo build --release -p mockplex --target
-x86_64-pc-windows-gnu`) so the player can be tested on a Windows machine without a network.
+x86_64-pc-windows-gnu`) so the player can be tested on a Windows machine without a network. On
+Android, start the app with the server address as an Intent extra (the desktop's `--plex-tv-url`):
+`adb shell am start -n com.kruxsys.plexdio/.MainActivity --es plex_tv_url http://10.0.2.2:32500`
+(with `mockplex --bind 0.0.0.0`; an emulator reaches its host as 10.0.2.2).
 
 `mockplex --releases DIR [--port N] [--bind ADDR]` serves a releases folder (as written by
 `./build.sh release --releases-dir DIR`) with the website's update routes, for testing updates where
@@ -508,10 +653,19 @@ crates/plexdio
   update/            update check (manifest, semver, schedule), verified downloads, silent
                      installer run, portable exe swap
   win/               tray + media keys, SMTC, autostart, single instance, Wine workarounds
+  platform/          per-OS capabilities; linux.rs (single instance, XDG autostart, open_url),
+                     android/ (JNI bridge, media session commands, insets, Back, logcat)
+  ui/layout.rs       touch mode, breakpoints, grid columns, long-press, Back order, 48 dp audit
+  ui/app/touch.rs    bottom nav/rail, mini bar, Now playing/Queue/Lyrics sheets, action sheets
+crates/plexdio-android  cdylib: android_main + the Java_com_kruxsys_plexdio_NativeBridge_* JNI exports
 crates/mockplex      mock plex.tv + Plex Media Server (tiny_http), including playlist writes,
                      lyric streams and fake remote-controllable players; --releases mode
+android/             Gradle project (AGP 8.13, Java only): MainActivity (NativeActivity, insets,
+                     IME, Back), PlaybackService (MediaSession, notification), NativeBridge
+packaging/linux/     .desktop entry, install.sh, the tarball's README
 installer/           Inno Setup script, wizard art, the "installed" marker
 site/                the plexdio.kruxsys.com website (pages, assets, nginx, Dockerfile)
+tools/setup-android.sh      pinned SDK, NDK, Rust targets and cargo-ndk for ./build.sh android
 tools/release_manifest.py   changelog notes, portable zip, SHA-256 and update manifests for releases
 assets/brand         Plexdio and KruxSYS logos (SVG); the icons are rendered from them
 assets/models        Ride's beat model (ONNX, embedded; see its README)
@@ -541,9 +695,14 @@ exe), `…\logs\plexdio.log`.
 
 ## Footprint
 
-Release exe: **25 989 120 bytes (24.8 MiB)**, PE32+ x86-64, system DLLs only. About 11 MB of
+Release exe: **26 254 336 bytes (25.0 MiB)**, PE32+ x86-64, system DLLs only. About 11 MB of
 that is Ride's beat model and 3 MB its runtime (rten); the player itself is about 10 MB. The model
 is unpacked once into `…\models` on first use.
+
+The same code as a Linux ELF is **29 097 328 bytes (27.7 MiB)** in a 15.8 MB tarball. The Android
+APK is **68 525 952 bytes (65.4 MiB)**, most of it the same model for both ABIs (arm64 and x86_64)
+plus the C++ runtime. On every platform the model is unpacked once into the cache folder (or the
+app's private storage) on first use.
 
 | Environment | Library | Idle working set | Idle CPU | Playing CPU |
 |---|---|---|---|---|
@@ -606,10 +765,13 @@ memory under Wine.
 ```sh
 cargo test --workspace                                  # 257 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
 cargo test --workspace --target x86_64-pc-windows-gnu   # same suite under Wine
+cargo test -p plexdio --test touch_layout               # touch mode at 412×915 and 915×412, 48 dp audit
 semgrep scan --config p/default --metrics off crates     # 0 findings
 cargo run --release -p plexdio --example retrovis_preview # renders every Now playing look to target/retrovis/*.png
 cargo run --release -p plexdio --example ride_preview -- --ai --frames --gallery --clicks SONG...  # Ride timelines, ride shots, README shots, beat-click WAVs
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --target x86_64-pc-windows-gnu -- -D warnings
+cargo ndk --platform 26 -t aarch64-linux-android clippy -p plexdio --lib -- -D warnings   # Android
 ```
 
 The integration tests start an in-process mock server and cover the PIN flow, connection
