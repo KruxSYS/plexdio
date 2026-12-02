@@ -127,12 +127,22 @@ build_android() { # [release] -> sets APK to the built file
   command -v cargo-ndk >/dev/null || { echo "cargo-ndk is missing; run tools/setup-android.sh" >&2; exit 1; }
   rm -rf android/app/src/main/jniLibs
   # cargo-ndk builds the cdylib for both ABIs and copies libplexdio_android.so into jniLibs/<abi>/.
-  cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p plexdio-android
+  # PLEXDIO_ANDROID_ABIS=x86_64 builds the emulator's ABI only (quicker test builds; never for
+  # a release: `release` always builds both).
+  local abis="arm64-v8a x86_64"
+  [ "$mode" = release ] || abis=${PLEXDIO_ANDROID_ABIS:-$abis}
+  local targets=() abi
+  for abi in $abis; do targets+=(-t "$abi"); done
+  cargo ndk --platform 26 "${targets[@]}" -o android/app/src/main/jniLibs build --release -p plexdio-android
   # oboe is C++ and links against the NDK's shared libc++, which must ship in the APK.
   local host_ndk; host_ndk=$(ls -d "$sdk"/ndk/*/ | sort -V | tail -1)
   local syslib="$host_ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
-  cp "$syslib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
-  cp "$syslib/x86_64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/x86_64/
+  for abi in $abis; do
+    case $abi in
+      arm64-v8a) cp "$syslib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/ ;;
+      x86_64) cp "$syslib/x86_64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/x86_64/ ;;
+    esac
+  done
   file android/app/src/main/jniLibs/*/libplexdio_android.so
   # The signing settings live only in this subshell's environment.
   (

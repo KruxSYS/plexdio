@@ -51,6 +51,54 @@ opt-level = 3
 [profile.release.package.beat-this]
 opt-level = 3
 
+# The UI paints on the CPU every frame (tessellation, the software rasteriser, softbuffer's
+# copy to the window, glyph and artwork decoding): built for speed, not size. On the Android
+# emulator this halved the per-frame time while scrolling (docs/android-perf.md).
+[profile.release.package.plexdio]
+opt-level = 3
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.emath]
+opt-level = 3
+
+[profile.release.package.ecolor]
+opt-level = 3
+
+[profile.release.package.egui-winit]
+opt-level = 3
+
+[profile.release.package.hdrshot-egui-backend]
+opt-level = 3
+
+[profile.release.package.softbuffer]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.skrifa]
+opt-level = 3
+
+[profile.release.package.vello_cpu]
+opt-level = 3
+
+[profile.release.package.harfrust]
+opt-level = 3
+
 # Fast-to-build profile for iterating under Wine.
 [profile.dev-opt]
 inherits = "release"
