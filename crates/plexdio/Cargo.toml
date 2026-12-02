@@ -45,13 +45,27 @@ semver = "1"
 ring = "0.17"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
-[target.'cfg(not(windows))'.dependencies]
-winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
-softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
-egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "x11"] }
+# Linux desktop: X11 and Wayland, both loaded at runtime (no build-time link to libX11/libwayland).
+# No client-side decorations feature: the app draws its own title bar.
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "x11", "wayland"] }
+
+# Android: NativeActivity (see android/), JNI glue for the Java side, logcat.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-native-activity"] }
+softbuffer = { version = "0.4", default-features = false }
+jni = "0.21"
+ndk-context = "0.1"
+
+# Audio output: WASAPI on Windows, ALSA on Linux, Oboe (AAudio/OpenSL ES) on Android. One cpal
+# version everywhere: a newer one would pull a second alsa-sys, and Cargo allows only one crate
+# linking libasound.
+[target.'cfg(any(windows, target_os = "linux", target_os = "android"))'.dependencies]
+cpal = "0.15"
 
 [target.'cfg(windows)'.dependencies]
-cpal = "0.15"
 # System Media Transport Controls (the Windows media overlay) via the WinRT interop interface.
 windows = { version = "0.54", features = ["Media", "Win32_Foundation", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = [

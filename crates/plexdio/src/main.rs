@@ -70,7 +70,9 @@ fn main() {
     let options = RunnerOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Plexdio")
-            .with_app_id("Plexdio")
+            // X11 WM_CLASS / Wayland app_id; on Linux it matches plexdio.desktop so docks find
+            // the icon. Windows ignores it.
+            .with_app_id(if cfg!(target_os = "linux") { "plexdio" } else { "Plexdio" })
             // The app draws its own themed title bar (ui/titlebar.rs).
             .with_decorations(false)
             .with_inner_size(size)

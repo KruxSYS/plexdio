@@ -1,6 +1,7 @@
-//! Single-instance guard. The first instance owns a named mutex and records its window handle
-//! in the cache dir; a second instance finds the mutex taken, brings the first window to the
-//! front and exits.
+//! Single-instance guard. On Windows the first instance owns a named mutex and records its window
+//! handle in the cache dir; a second instance finds the mutex taken, brings the first window to
+//! the front and exits. Linux uses a lock file and a socket ([`crate::platform::linux`]); Android
+//! has one task per app anyway.
 
 use std::path::PathBuf;
 
@@ -11,6 +12,8 @@ fn hwnd_file() -> PathBuf {
 pub struct InstanceGuard {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(all(unix, not(target_os = "android")))]
+    _instance: crate::platform::linux::Instance,
 }
 
 // SAFETY: the mutex handle is only closed on drop.
@@ -43,7 +46,11 @@ pub fn acquire() -> Option<InstanceGuard> {
         }
         Some(InstanceGuard { handle })
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "android")))]
+    {
+        crate::platform::linux::acquire().map(|i| InstanceGuard { _instance: i })
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
     {
         Some(InstanceGuard {})
     }
@@ -69,6 +76,13 @@ pub fn publish_window(hwnd: isize) {
 }
 
 /// Bring the already-running instance's window to the foreground.
+#[cfg(all(unix, not(target_os = "android")))]
+pub fn activate_existing() -> bool {
+    crate::platform::linux::activate_existing()
+}
+
+/// Bring the already-running instance's window to the foreground.
+#[cfg(not(all(unix, not(target_os = "android"))))]
 pub fn activate_existing() -> bool {
     let Some(hwnd) = std::fs::read_to_string(hwnd_file())
         .ok()

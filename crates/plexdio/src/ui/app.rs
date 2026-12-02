@@ -3659,12 +3659,16 @@ impl PlexdioApp {
                 Msg::OutputDevices(crate::audio::sink::list_output_devices(), crate::audio::sink::default_output_name())
             });
         }
-        setting_row(ui, "Output device", Some("Where music plays; the Windows default follows system changes"), |ui| {
+        let os = crate::platform::Os::current();
+        let default_text = crate::platform::default_output_label(os);
+        let device_desc = format!("Where music plays; the {} follows system changes", default_text.to_lowercase().replace("windows", "Windows"));
+        setting_row(ui, "Output device", Some(&device_desc), |ui| {
             let empty = (Vec::new(), None);
             let (devices, default) = self.output_devices.as_ref().unwrap_or(&empty);
             let default_label = match default {
-                Some(name) => format!("Windows default ({name})"),
-                None => "Windows default".to_string(),
+                // ALSA calls its default PCM "default", which says nothing new.
+                Some(name) if name != "default" => format!("{default_text} ({name})"),
+                _ => default_text.to_string(),
             };
             let mut device = self.config.output_device.clone();
             let selected = match &device {
@@ -3793,34 +3797,41 @@ impl PlexdioApp {
                 self.toggle_mini();
             }
         });
-        let tray = self.tray.is_some();
-        let tray_note = if tray { None } else { Some("Only available on Windows") };
-        setting_row(ui, "Minimize to the tray", tray_note.or(Some("Hide the window instead of keeping it in the taskbar")), |ui| {
-            let mut v = self.config.minimize_to_tray;
-            if ui.add_enabled_ui(tray, |ui| theme::toggle(ui, &mut v)).inner.changed() {
-                self.config.minimize_to_tray = v;
-                *changed = true;
-            }
-        });
-        setting_row(ui, "Close to the tray", tray_note.or(Some("Keep playing in the background when the window is closed")), |ui| {
-            let mut v = self.config.close_to_tray;
-            if ui.add_enabled_ui(tray, |ui| theme::toggle(ui, &mut v)).inner.changed() {
-                self.config.close_to_tray = v;
-                *changed = true;
-            }
-        });
-        let autostart_ok = cfg!(windows);
-        setting_row(ui, "Start with Windows", Some(if autostart_ok { "Open Plexdio when you sign in" } else { "Only available on Windows" }), |ui| {
-            let mut v = self.config.start_with_windows;
-            if ui.add_enabled_ui(autostart_ok, |ui| theme::toggle(ui, &mut v)).inner.changed() {
-                if crate::win::autostart::set_enabled(v) {
-                    self.config.start_with_windows = v;
+        let caps = crate::platform::caps();
+        // The tray rows only exist where there is a tray (Windows); elsewhere closing quits.
+        if caps.tray {
+            let tray = self.tray.is_some();
+            let tray_note = if tray { None } else { Some("Only available on Windows") };
+            setting_row(ui, "Minimize to the tray", tray_note.or(Some("Hide the window instead of keeping it in the taskbar")), |ui| {
+                let mut v = self.config.minimize_to_tray;
+                if ui.add_enabled_ui(tray, |ui| theme::toggle(ui, &mut v)).inner.changed() {
+                    self.config.minimize_to_tray = v;
                     *changed = true;
-                } else {
-                    self.banner = Some(("Could not update the Windows startup entry.".into(), true));
                 }
-            }
-        });
+            });
+            setting_row(ui, "Close to the tray", tray_note.or(Some("Keep playing in the background when the window is closed")), |ui| {
+                let mut v = self.config.close_to_tray;
+                if ui.add_enabled_ui(tray, |ui| theme::toggle(ui, &mut v)).inner.changed() {
+                    self.config.close_to_tray = v;
+                    *changed = true;
+                }
+            });
+        }
+        if caps.autostart {
+            let os = crate::platform::Os::current();
+            setting_row(ui, crate::platform::autostart_label(os), Some("Open Plexdio when you sign in"), |ui| {
+                let mut v = self.config.start_with_windows;
+                if theme::toggle(ui, &mut v).changed() {
+                    if crate::win::autostart::set_enabled(v) {
+                        self.config.start_with_windows = v;
+                        *changed = true;
+                    } else {
+                        let what = if os == crate::platform::Os::Windows { "the Windows startup entry" } else { "the autostart entry" };
+                        self.banner = Some((format!("Could not update {what}."), true));
+                    }
+                }
+            });
+        }
     }
 
     fn settings_discord(&mut self, ui: &mut egui::Ui, changed: &mut bool) {
@@ -3996,7 +4007,7 @@ impl PlexdioApp {
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Plexdio").size(20.0).strong());
-                ui.label(RichText::new("A small, native Windows music player for Plex.").color(theme::TEXT_DIM));
+                ui.label(RichText::new(crate::platform::tagline(crate::platform::Os::current())).color(theme::TEXT_DIM));
                 ui.add_space(2.0);
                 super::brand::credit(ui, 13.0);
             });
@@ -4470,6 +4481,9 @@ impl UiApp for PlexdioApp {
         if full != self.np.fullscreen_applied {
             cmds.push(WindowCmd::Fullscreen(full));
             self.np.fullscreen_applied = full;
+        }
+        if crate::platform::take_show_request() {
+            cmds.push(WindowCmd::Show);
         }
         let mut events = Vec::new();
         if let Some(tray) = &self.tray {

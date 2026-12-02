@@ -144,7 +144,7 @@ impl PlexdioApp {
         if self.updates.progress.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if !self.config.update_check || self.updates.checking.is_some() || self.updates.progress.is_some() {
+        if !crate::platform::caps().self_update || !self.config.update_check || self.updates.checking.is_some() || self.updates.progress.is_some() {
             return;
         }
         let startup = Duration::from_secs(schedule::STARTUP_DELAY_SECS);
@@ -370,6 +370,18 @@ impl PlexdioApp {
 
     /// The update rows of Settings → About.
     pub(super) fn settings_updates(&mut self, ui: &mut egui::Ui) {
+        if !crate::platform::caps().self_update {
+            // Linux and Android don't update themselves: new versions come from the website.
+            setting_row(ui, "Updates", Some("New versions are on the download page"), |ui| {
+                if ui.link("Download page").on_hover_text(update::download_page(&self.updates.base_url)).clicked() {
+                    self.open_download_page();
+                }
+            });
+            if let Some((text, err)) = self.updates.message.clone() {
+                ui.add(egui::Label::new(RichText::new(text).small().color(if err { theme::ERROR } else { theme::TEXT_DIM })).wrap());
+            }
+            return;
+        }
         let mode = self.updates.mode;
         let where_text = match mode {
             InstallMode::Portable => format!("Settings and caches are in {}", crate::paths::config_dir().parent().map(|p| p.display().to_string()).unwrap_or_default()),

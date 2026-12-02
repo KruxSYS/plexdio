@@ -1,5 +1,6 @@
-//! Output sinks. The real sink is WASAPI through cpal; tests and machines without an output
-//! device use [`NullSink`], which drains at real time but produces no sound.
+//! Output sinks. The real sink is cpal: WASAPI on Windows, ALSA on Linux (which also reaches
+//! PipeWire and PulseAudio through their ALSA plugins), Oboe on Android. Tests and machines
+//! without an output device use [`NullSink`], which drains at real time but produces no sound.
 
 /// Stereo interleaved output target.
 pub trait Sink {
@@ -113,6 +114,17 @@ impl Sink for NullSink {
 
 /// Collects everything pushed; used by unit tests that inspect rendered audio.
 #[cfg(test)]
+mod list_tests {
+    #[test]
+    fn alsa_pseudo_devices_are_not_listed() {
+        assert!(super::listed("pipewire"));
+        assert!(super::listed("hw:CARD=PCH,DEV=0"));
+        assert_eq!(super::listed("default"), !cfg!(target_os = "linux"));
+        assert_eq!(super::listed("null"), !cfg!(target_os = "linux"));
+    }
+}
+
+#[cfg(test)]
 pub struct CollectSink {
     pub samples: Vec<f32>,
     pub rate: u32,
@@ -177,10 +189,10 @@ impl Sink for CollectSink {
     }
 }
 
-/// Open an output device by name, or the Windows default endpoint for `None` (or when the named
-/// device is gone), falling back to a silent sink.
+/// Open an output device by name, or the system default (the Windows default endpoint, ALSA's
+/// `default`) for `None` or when the named device is gone, falling back to a silent sink.
 pub fn open_output(device: Option<&str>) -> Box<dyn Sink> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     match cpal_sink::CpalSink::open(device) {
         Ok(s) => {
             log::info!("audio output: {} @ {} Hz", s.name(), s.sample_rate());
@@ -190,27 +202,33 @@ pub fn open_output(device: Option<&str>) -> Box<dyn Sink> {
             log::warn!("no audio output device ({e}); continuing silently");
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     let _ = device;
     Box::new(NullSink::new(44_100))
 }
 
 /// Names of every output device, for the settings list.
 pub fn list_output_devices() -> Vec<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     {
         use cpal::traits::{DeviceTrait, HostTrait};
         match cpal::default_host().output_devices() {
-            Ok(devices) => return devices.filter_map(|d| d.name().ok()).collect(),
+            Ok(devices) => return devices.filter_map(|d| d.name().ok()).filter(|n| listed(n)).collect(),
             Err(e) => log::warn!("cannot list output devices: {e}"),
         }
     }
     Vec::new()
 }
 
-/// Name of the current Windows default output device.
+/// Whether a device name belongs in the settings list. ALSA also lists its `default` PCM (the
+/// list already has a "System default" entry) and the `null` sink, which plays nothing.
+fn listed(name: &str) -> bool {
+    !(cfg!(target_os = "linux") && matches!(name, "default" | "null"))
+}
+
+/// Name of the current system default output device.
 pub fn default_output_name() -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     {
         use cpal::traits::{DeviceTrait, HostTrait};
         return cpal::default_host().default_output_device().and_then(|d| d.name().ok());
@@ -219,7 +237,7 @@ pub fn default_output_name() -> Option<String> {
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 mod cpal_sink {
     use super::Sink;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -254,7 +272,7 @@ mod cpal_sink {
             let named = wanted.and_then(|w| {
                 let found = host.output_devices().ok()?.find(|d| d.name().is_ok_and(|n| n == w));
                 if found.is_none() {
-                    log::warn!("output device \"{w}\" not found; using the Windows default");
+                    log::warn!("output device \"{w}\" not found; using the system default");
                 }
                 found
             });

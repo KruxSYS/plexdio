@@ -7,6 +7,7 @@ pub mod game;
 pub mod library_model;
 pub mod logging;
 pub mod paths;
+pub mod platform;
 pub mod player;
 pub mod plex;
 pub mod secure_store;

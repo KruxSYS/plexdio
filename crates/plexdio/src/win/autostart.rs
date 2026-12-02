@@ -1,5 +1,6 @@
 //! Start with Windows: a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 //! Per-user, so no admin rights are needed, and turning it off only removes our own value.
+//! On Linux this forwards to the XDG autostart entry ([`crate::platform::linux`]).
 
 /// Name of the Run value (stable across versions so re-enabling replaces it).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -18,7 +19,12 @@ pub fn is_enabled() -> bool {
     found && kind == REG_SZ
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "android")))]
+pub fn is_enabled() -> bool {
+    crate::platform::linux::autostart_enabled()
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
 pub fn is_enabled() -> bool {
     false
 }
@@ -55,16 +61,23 @@ pub fn set_enabled(enabled: bool) -> bool {
     ok
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "android")))]
+pub fn set_enabled(enabled: bool) -> bool {
+    crate::platform::linux::set_autostart(enabled)
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
 pub fn set_enabled(_enabled: bool) -> bool {
     false
 }
 
-/// Apply the saved setting at startup. Does nothing when the current state already matches.
+/// Apply the saved setting at startup. Does nothing when the current state already matches
+/// (Linux rewrites an enabled entry when the binary moved).
 pub fn apply(enabled: bool) {
     remove_legacy();
-    if is_enabled() != enabled && !set_enabled(enabled) {
-        log::warn!("cannot apply the start-with-Windows setting");
+    let refresh = cfg!(all(unix, not(target_os = "android"))) && enabled;
+    if (is_enabled() != enabled || refresh) && !set_enabled(enabled) {
+        log::warn!("cannot apply the start-with-system setting");
     }
 }
 
@@ -98,12 +111,12 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, all(unix, not(target_os = "android"))))))]
 mod tests {
     use super::*;
 
     #[test]
-    fn non_windows_stubs_are_inert() {
+    fn stubs_are_inert() {
         assert!(!is_enabled());
         assert!(!set_enabled(true));
         apply(false);
