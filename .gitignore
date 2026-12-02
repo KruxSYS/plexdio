@@ -21,3 +21,10 @@ __pycache__/
 /releases/
 # Service settings (see .env.example)
 .env
+
+# Android build outputs and signing material
+android/local.properties
+android/app/src/main/jniLibs/
+android/app/.cxx/
+*.jks
+*.keystore

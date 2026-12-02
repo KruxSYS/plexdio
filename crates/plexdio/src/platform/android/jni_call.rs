@@ -1,20 +1,42 @@
 //! Calls into `MainActivity` (android/app/src/main/java/com/kruxsys/plexdio/MainActivity.java)
-//! over JNI. The activity is reached through `ndk_context` (set up by android-activity), and its
-//! own methods are called so app classes resolve without class-loader trouble.
+//! over JNI. The activity registers itself at startup (`NativeBridge.onActivity`), and its own
+//! methods are called so the app's classes resolve without class-loader trouble.
 
-use jni::objects::{JObject, JValue};
+use std::sync::OnceLock;
+
+use jni::objects::{GlobalRef, JObject, JValue};
 use jni::{JNIEnv, JavaVM};
+
+/// The activity, kept as a global reference: `MainActivity.onCreate` calls `NativeBridge.onActivity`
+/// with itself, because `ndk_context` hands native code the Application, not the activity.
+static ACTIVITY: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+
+/// Remember the activity (once); called from `NativeBridge.onActivity`.
+pub fn set_activity(env: &mut JNIEnv, activity: &JObject) {
+    if ACTIVITY.get().is_some() {
+        return;
+    }
+    let vm = match env.get_java_vm() {
+        Ok(vm) => vm,
+        Err(e) => {
+            log::warn!("setActivity: no JavaVM: {e}");
+            return;
+        }
+    };
+    match env.new_global_ref(activity) {
+        Ok(r) => {
+            let _ = ACTIVITY.set((vm, r));
+        }
+        Err(e) => log::warn!("setActivity: cannot keep the activity: {e}"),
+    }
+}
 
 /// Run `f` with a JNI environment for this thread and the activity. Java exceptions are logged
 /// and cleared; any failure gives `None`.
 fn with_activity<R>(what: &str, f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<R>) -> Option<R> {
-    let ctx = ndk_context::android_context();
-    // SAFETY: android-activity stores the process's JavaVM and a global reference to the
-    // activity in ndk_context; both stay valid while the app runs.
-    let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
+    let (vm, activity) = ACTIVITY.get()?;
     let mut env = vm.attach_current_thread().ok()?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    let r = f(&mut env, &activity);
+    let r = f(&mut env, activity);
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();

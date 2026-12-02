@@ -1,5 +1,6 @@
 package com.kruxsys.plexdio;
 
+import android.annotation.SuppressLint;
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -30,6 +31,7 @@ public class MainActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        NativeBridge.onActivity(this);
         super.onCreate(savedInstanceState);
         // Draw behind the status and navigation bars (the default from Android 15); the app keeps
         // its controls clear of them using the insets reported below.
@@ -79,8 +81,13 @@ public class MainActivity extends NativeActivity {
         super.onDestroy();
     }
 
-    /** Before Android 13 (no OnBackInvokedCallback): the app decides what Back does. */
+    /**
+     * Before Android 13 there is no OnBackInvokedCallback, so Back arrives the old way. On 33+
+     * the callback registered in onCreate handles it and this is never called; lint cannot see
+     * the per-activity opt-in, hence the suppression.
+     */
     @SuppressWarnings("deprecation")
+    @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
         NativeBridge.onBack();

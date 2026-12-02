@@ -109,8 +109,13 @@ build_android() {
   rm -rf android/app/src/main/jniLibs
   # cargo-ndk builds the cdylib for both ABIs and copies libplexdio_android.so into jniLibs/<abi>/.
   cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p plexdio-android
+  # oboe is C++ and links against the NDK's shared libc++, which must ship in the APK.
+  local host_ndk; host_ndk=$(ls -d "$sdk"/ndk/*/ | sort -V | tail -1)
+  local syslib="$host_ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+  cp "$syslib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
+  cp "$syslib/x86_64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/x86_64/
   file android/app/src/main/jniLibs/*/libplexdio_android.so
-  (cd android && ./gradlew --no-daemon -q -PplexdioVersion="$ver" assembleRelease)
+  (cd android && ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ./gradlew --no-daemon -q -PplexdioVersion="$ver" assembleRelease)
   local apk=android/app/build/outputs/apk/release/app-release.apk
   [ -f "$apk" ] || { echo "Gradle did not produce $apk" >&2; exit 1; }
   local bt; bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)

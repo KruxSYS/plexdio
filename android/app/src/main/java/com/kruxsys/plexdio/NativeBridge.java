@@ -4,6 +4,9 @@ package com.kruxsys.plexdio;
 final class NativeBridge {
     private NativeBridge() {}
 
+    /** The activity, so native code can call its methods (insets, links, backgrounding). */
+    static native void onActivity(MainActivity activity);
+
     /** System bars, display cutout and on-screen keyboard over the window, in pixels. */
     static native void onInsets(int left, int top, int right, int bottom);
 

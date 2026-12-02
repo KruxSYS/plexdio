@@ -21,14 +21,20 @@ pub struct ClientInfo {
 
 impl ClientInfo {
     pub fn new(client_id: impl Into<String>) -> Self {
+        let platform = if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Linux" };
+        let device_name = if cfg!(target_os = "android") {
+            "Plexdio Android".to_string()
+        } else {
+            std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .unwrap_or_else(|_| "Plexdio PC".into())
+        };
         Self {
             client_id: client_id.into(),
             product: "Plexdio".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            platform: "Windows".into(),
-            device_name: std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_else(|_| "Plexdio PC".into()),
+            platform: platform.into(),
+            device_name,
         }
     }
 
@@ -39,7 +45,7 @@ impl ClientInfo {
             ("X-Plex-Version", &self.version),
             ("X-Plex-Platform", &self.platform),
             ("X-Plex-Device-Name", &self.device_name),
-            ("X-Plex-Device", "PC"),
+            ("X-Plex-Device", if cfg!(target_os = "android") { "Android" } else { "PC" }),
         ]
     }
 }

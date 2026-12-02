@@ -5,7 +5,7 @@
 
 mod jni_call;
 
-pub use jni_call::{launch_extra, move_task_to_back, open_url};
+pub use jni_call::{launch_extra, move_task_to_back, open_url, set_activity};
 pub use winit::platform::android::activity::AndroidApp;
 
 use crate::config::Config;

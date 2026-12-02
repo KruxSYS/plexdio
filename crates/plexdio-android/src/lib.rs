@@ -4,7 +4,7 @@
 //! exported from the shared library the app loads.
 #![cfg(target_os = "android")]
 
-use jni::objects::JClass;
+use jni::objects::{JClass, JObject};
 use jni::sys::jint;
 use jni::JNIEnv;
 use plexdio::platform::android::{self, AndroidApp};
@@ -12,6 +12,12 @@ use plexdio::platform::android::{self, AndroidApp};
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     android::run(app);
+}
+
+/// `MainActivity.onCreate` hands over the activity so the Rust side can call its methods.
+#[no_mangle]
+pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onActivity(mut env: JNIEnv, _class: JClass, activity: JObject) {
+    android::set_activity(&mut env, &activity);
 }
 
 /// System bars and keyboard over the window changed (physical pixels).
