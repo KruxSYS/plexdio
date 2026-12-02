@@ -3,6 +3,16 @@
 How to profile Plexdio on Android, the measurements behind the Android performance work (unreleased), and
 what was changed and why.
 
+> **Renderer status.**
+> - **OpenGL ES is the default on Android, but it is unmeasured on real hardware.** Every number
+>   here comes from an emulator whose GPU is SwiftShader, which runs on the host CPU. There, GL
+>   was no faster than the CPU path.
+> - **The CPU fallback is automatic.** If EGL/GL cannot start, cannot make a surface on resume,
+>   or keeps failing mid-run, the app switches to the CPU rasteriser by itself and logs it.
+> - **`--ez plexdio_cpu true` forces the CPU path.**
+> - Compare both on a real phone with the recipe under "Why GL is not faster here" before
+>   relying on GL.
+
 ## Profiling
 
 Android apps cannot be given environment variables, so the frame profiler (`PLEXDIO_PROFILE`
@@ -51,6 +61,11 @@ ActivityTaskManager, Choreographer and InputDispatcher. Each run also greps for
 | `home`, `switch` | Start playback, then 3× Home (or open Settings) and come back. Checks the media session in the background and reports resume → first frame. |
 | `back` | Back at the root while playing: the app goes to the background and keeps playing. |
 | `swipe` | Swipe-away from Recents while playing (`am stack remove` on the task), then relaunch. |
+
+No hardware-GPU emulator mode was available. The emulator runs in a separate `android` container,
+controlled through an HTTP API that only takes a device name (no `-gpu host`/`angle_indirect`
+option). The worker has no `/dev/dri`, no `nvidia-smi` and no `/dev/kvm`, and the guest reports
+"ANGLE (Vulkan SwiftShader)". So every GL number below is GL on a CPU renderer.
 
 Set-up used for every number below:
 - Emulator: Android 16, x86_64, 1080×2400 at 420 dpi, 4 vCPUs.
@@ -333,6 +348,27 @@ the same line, and there the main thread then hung in onDestroy for good.
    - The Now playing visualiser becomes a texture drawn under egui's shapes.
    - Desktop rendering is unchanged.
 
+### Where the CPU Albums scroll frame goes
+
+Taken from the existing profiler logs of the final CPU runs: `perf-final-cpu` and the re-run, 8
+scroll windows each. The profiler logs 2 s window averages plus each window's slowest frame, not
+per-frame times. "p95" is therefore the 95th percentile of the window averages, not of single
+frames.
+
+| Stage (ms) | Final CPU: avg | p95 (windows) | share | Re-run CPU: avg | p95 (windows) | share |
+|---|---|---|---|---|---|---|
+| ui | 0.61 | 0.95 | 1.4 % | 0.59 | 0.80 | 1.2 % |
+| tessellate | 0.14 | 0.15 | 0.3 % | 0.13 | 0.16 | 0.3 % |
+| fill | 1.68 | 2.01 | 3.8 % | 1.71 | 2.05 | 3.6 % |
+| **render (rasterise)** | **30.50** | **36.99** | **69.1 %** | **35.38** | **42.94** | **73.5 %** |
+| present | 11.23 | 13.35 | 25.4 % | 10.31 | 11.28 | 21.4 % |
+| – of which waiting for a compositor buffer | 7.06 | 9.41 | 16.0 % | 6.26 | 7.36 | 13.0 % |
+| total | 44.16 | 51.36 | | 48.13 | 55.41 | |
+| slowest frame per window | 58.96 | 69.70 | | 60.84 | 78.10 | |
+
+Rasterising is about 70 % of the frame, so one experiment was tried on it (next section,
+"opt-level 3 for the LTO link"). It did not clear the noise.
+
 ## Tried and dropped
 
 All measured on the same emulator:
@@ -343,6 +379,7 @@ All measured on the same emulator:
 | Damage-only present (copy only changed rows; `ANativeWindow_lock` with a dirty rectangle) | Worse: lock wait 18–33 ms. Android copies the unchanged area back from the previous buffer inside the lock, which costs more than the copy it saves. |
 | Skipping the frame clear when egui's first shape covers the screen | No effect. The app's first shape is not a full-screen rectangle, so the 1.7 ms clear stays. |
 | Reduced render resolution (compositor upscaling) | Not done. Text and art would be softer, which is a product decision. It could be offered as an opt-in setting. |
+| opt-level 3 for the LTO link (`plexdio-android`) and `strength_reduce`. With fat LTO the whole program is re-optimised at the final crate's opt-level, which is still "z". | CPU Albums: 40.6 and 41.9 ms, against 42.7, 43.6 and 47.6 ms without it. That is −3.4 ms on average, inside the ±4 ms noise, so it was reverted. Tracks: 35.5 / 34.9 against 35.3–36.5 ms. GL: 47.2 / 44.8 ms, unchanged. Frames over 50 ms in Albums did fall (11 and 34, against 43–147), so this may be worth retrying with a longer run. The x86_64 `.so` grew from 28.4 to 29.2 MB. |
 | Smaller artwork textures for the CPU album grid | Not applicable, so no change. Artwork is already decoded and resized off the UI thread to its size bucket (`cache/images.rs` `decode`: 64/200/400 px). On a 411 dp phone the grid's art is drawn at about 164 dp ≈ 431 px from a 400 px texture (slightly magnified), and track thumbnails at about 115 px from a 200 px texture (within 2×). The rasteriser's cost follows the pixels it fills, not the texture size. Both lists are virtualised (`show_rows`; a constant 22–24 primitives per frame while scrolling). |
 
 ## Screenshots

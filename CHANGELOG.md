@@ -12,8 +12,11 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ### Changed
 
-- **Android draws with OpenGL ES** (egui_glow). The CPU rasteriser remains as an automatic
-  fallback and can be forced with `--ez plexdio_cpu true`.
+- **Android draws with OpenGL ES** (egui_glow) by default. This is not yet measured on real
+  hardware: on the test emulator, whose GPU runs on the CPU, GL was no faster.
+  - The CPU rasteriser takes over automatically if GL cannot start, cannot make a surface on
+    resume, or keeps failing.
+  - `--ez plexdio_cpu true` forces the CPU path.
 - **The CPU path is faster.** On the test emulator, scrolling the album grid went from 62 to
   43–48 ms per frame and the track list from 49 to 35–36 ms. The changes:
   - a direct window buffer instead of a new 10 MB buffer and a per-pixel swizzle each frame;
