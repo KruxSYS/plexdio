@@ -20,8 +20,8 @@ struct Hero<'a> {
 
 /// Big header: art on the left, kind/title/subtitle on the right.
 fn hero(ui: &mut egui::Ui, ctx: &mut ViewCtx, h: Hero) {
-    if ctx.is_touch() {
-        // Touch: stacked and centred: art, then kind, title and subtitle.
+    if ctx.is_touch() && ui.available_width() < 600.0 {
+        // Touch on a phone in portrait: stacked and centred: art, then kind, title and subtitle.
         ui.vertical_centered(|ui| {
             let side = (ui.available_width() - 64.0).clamp(120.0, 240.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
@@ -68,7 +68,7 @@ fn about(ui: &mut egui::Ui, text: &str, rows: usize, salt: impl std::hash::Hash 
     let galley = ui.painter().layout_job(job);
     let elided = galley.elided;
     ui.label(galley);
-    if (elided || open) && ui.link(RichText::new(if open { "Show less" } else { "Read more" }).size(13.0).strong()).clicked() {
+    if (elided || open) && theme::link(ui, RichText::new(if open { "Show less" } else { "Read more" }).size(13.0).strong()).clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
@@ -88,7 +88,7 @@ pub fn album_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
     let artist_id = a.artist_id;
     ui.horizontal(|ui| {
         if lib.artist(artist_id).is_some() {
-            if ui.link(RichText::new(&*a.artist).size(15.0).strong()).clicked() {
+            if theme::link(ui, RichText::new(&*a.artist).size(15.0).strong()).clicked() {
                 ctx.actions.push(UiAction::Navigate(Route::Artist(artist_id)));
             }
         } else {

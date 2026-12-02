@@ -200,6 +200,20 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A text link. In the touch layout it is a flat button at least 48 dp tall (same look).
+pub fn link(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    if !super::layout::is_touch(ui.ctx()) {
+        return ui.link(text);
+    }
+    let text: egui::WidgetText = text.into();
+    let color = ui.visuals().hyperlink_color;
+    let rt = match text {
+        egui::WidgetText::RichText(rt) => (*rt).clone().color(color),
+        other => egui::RichText::new(other.text()).color(color),
+    };
+    ui.add(egui::Button::new(rt).frame(false).min_size(egui::vec2(super::layout::MIN_TARGET, super::layout::MIN_TARGET)))
+}
+
 /// Square card frame with a thin border.
 pub fn card() -> egui::Frame {
     egui::Frame::new()

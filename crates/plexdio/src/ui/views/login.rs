@@ -80,7 +80,7 @@ impl PlexdioApp {
                             }
                         });
                         ui.add_space(8.0);
-                        if ui.link("Cancel").clicked() {
+                        if theme::link(ui, "Cancel").clicked() {
                             cancel = true;
                         }
                     } else {

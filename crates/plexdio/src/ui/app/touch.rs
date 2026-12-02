@@ -69,6 +69,9 @@ impl PlexdioApp {
             Screen::ServerSelect => self.server_screen(ui),
             Screen::Main => self.touch_main(ui),
         }
+        if cfg!(debug_assertions) && std::env::var_os("PLEXDIO_TOUCH_AUDIT").is_some() {
+            audit_overlay(ui.ctx());
+        }
     }
 
     fn touch_main(&mut self, ui: &mut egui::Ui) {
@@ -534,5 +537,23 @@ impl PlexdioApp {
             }
         }
         step
+    }
+}
+
+/// Debug builds with `PLEXDIO_TOUCH_AUDIT=1`: outline every target under 48 dp (from the last
+/// frame) in red and log them when the set changes.
+fn audit_overlay(ctx: &egui::Context) {
+    let small = layout::audit_targets(ctx);
+    let id = egui::Id::unique("touch-audit-count");
+    let last: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(usize::MAX);
+    if last != small.len() {
+        ctx.data_mut(|d| d.insert_temp(id, small.len()));
+        for s in &small {
+            log::warn!("touch audit: {:.0}x{:.0} target at ({:.0},{:.0})", s.rect.width(), s.rect.height(), s.rect.left(), s.rect.top());
+        }
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("touch-audit")));
+    for s in &small {
+        painter.rect_stroke(s.rect, 0.0, egui::Stroke::new(2.0, theme::ERROR), egui::StrokeKind::Inside);
     }
 }

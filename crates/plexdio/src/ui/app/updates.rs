@@ -349,7 +349,7 @@ impl PlexdioApp {
                 }
                 let required = if found.required { " This version is no longer supported." } else { "" };
                 ui.label(RichText::new(format!("Plexdio {} is available.{required}", found.info.version)).color(theme::TEXT));
-                if ui.link("Release notes").clicked() {
+                if theme::link(ui, "Release notes").clicked() {
                     self.open_release_notes(&found.info.version);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -373,7 +373,7 @@ impl PlexdioApp {
         if !crate::platform::caps().self_update {
             // Linux and Android don't update themselves: new versions come from the website.
             setting_row(ui, "Updates", Some("New versions are on the download page"), |ui| {
-                if ui.link("Download page").on_hover_text(update::download_page(&self.updates.base_url)).clicked() {
+                if theme::link(ui, "Download page").on_hover_text(update::download_page(&self.updates.base_url)).clicked() {
                     self.open_download_page();
                 }
             });
@@ -415,7 +415,7 @@ impl PlexdioApp {
                 ui.painter().rect_filled(dot, 0.0, theme::ACCENT);
                 let date = found.info.release_date().map(|d| format!(" ({d})")).unwrap_or_default();
                 ui.label(RichText::new(format!("Plexdio {}{date} is available", found.info.version)).strong().color(theme::ACCENT));
-                if ui.link("Release notes").clicked() {
+                if theme::link(ui, "Release notes").clicked() {
                     self.open_release_notes(&found.info.version);
                 }
             });
@@ -436,7 +436,7 @@ impl PlexdioApp {
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new(text).small().color(if err { theme::ERROR } else { theme::TEXT_DIM })).wrap());
         }
-        if self.updates.offer_page && ui.link("Open the download page").clicked() {
+        if self.updates.offer_page && theme::link(ui, "Open the download page").clicked() {
             self.open_download_page();
         }
 

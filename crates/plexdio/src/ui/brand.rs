@@ -168,7 +168,7 @@ pub fn credit(ui: &mut egui::Ui, size: f32) -> Response {
     let gap = (size * 0.4).round();
     let width = by.size().x + gap + mark + gap + wordmark_width(ui, size);
     let height = mark.max(by.size().y);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, super::layout::target(ui, height)), Sense::click());
     let p = ui.painter();
     let cy = rect.center().y;
     let mut x = rect.left();

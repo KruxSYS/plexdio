@@ -1474,7 +1474,7 @@ impl PlexdioApp {
                     ui.label(RichText::new(format!("Downloading {}{pct}", plural_s(queued, "song", "songs"))).size(11.5).color(theme::ACCENT));
                 } else {
                     ui.label(RichText::new(format!("{} failed to download", plural_s(failed, "song", "songs"))).size(11.5).color(theme::ERROR));
-                    if ui.link(RichText::new("Retry").size(11.5)).clicked() {
+                    if theme::link(ui, RichText::new("Retry").size(11.5)).clicked() {
                         self.offline_dl.failed.clear();
                         self.reconcile_downloads();
                     }
@@ -1550,6 +1550,11 @@ impl PlexdioApp {
         if let Some(r) = self.history.pop() {
             self.route = r;
         }
+    }
+
+    /// Do what a view asked for (as if it came from a page). For tests and platform glue.
+    pub fn act(&mut self, a: UiAction) {
+        self.apply_action(a);
     }
 
     fn apply_action(&mut self, a: UiAction) {
@@ -2284,14 +2289,14 @@ impl PlexdioApp {
                 self.start_cast();
                 ui.close();
             }
-            if ui.link("Search again").clicked() {
+            if theme::link(ui, "Search again").clicked() {
                 self.find_cast_players();
             }
         });
         if let Some(c) = &self.cast {
             ui.separator();
             ui.label(RichText::new(format!("Playing on {}", c.label())).small().color(theme::ACCENT));
-            if ui.link("Stop casting").clicked() {
+            if theme::link(ui, "Stop casting").clicked() {
                 self.stop_cast(false);
                 ui.close();
             }
@@ -3468,7 +3473,7 @@ impl PlexdioApp {
         if let Some((text, is_error)) = self.banner.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(text).color(if is_error { theme::ERROR } else { theme::TEXT_DIM }));
-                if self.offline && ui.link("Reconnect").clicked() {
+                if self.offline && theme::link(ui, "Reconnect").clicked() {
                     self.reconnect();
                 }
                 if icons::button(ui, Icon::Close, 16.0, false).clicked() {
@@ -3932,7 +3937,7 @@ impl PlexdioApp {
             },
         );
         ui.add_space(4.0);
-        if ui.link("How to set up Discord status").on_hover_text(crate::discord::SETUP_URL).clicked()
+        if theme::link(ui, "How to set up Discord status").on_hover_text(crate::discord::SETUP_URL).clicked()
             && !crate::win::open_url(crate::discord::SETUP_URL)
         {
             self.banner = Some((format!("Open {} in your browser.", crate::discord::SETUP_URL), false));
@@ -4067,17 +4072,17 @@ impl PlexdioApp {
         });
         self.settings_updates(ui);
         setting_row(ui, "Website", None, |ui| {
-            if ui.link("plexdio.kruxsys.com").on_hover_text(super::brand::WEBSITE_URL).clicked() {
+            if theme::link(ui, "plexdio.kruxsys.com").on_hover_text(super::brand::WEBSITE_URL).clicked() {
                 open = Some(super::brand::WEBSITE_URL);
             }
         });
         setting_row(ui, "Project page", None, |ui| {
-            if ui.link("kruxsys.com/projects/plexdio").on_hover_text(super::brand::PROJECT_URL).clicked() {
+            if theme::link(ui, "kruxsys.com/projects/plexdio").on_hover_text(super::brand::PROJECT_URL).clicked() {
                 open = Some(super::brand::PROJECT_URL);
             }
         });
         setting_row(ui, "Source code", None, |ui| {
-            if ui.link("github.com/KruxSYS/plexdio").on_hover_text(super::brand::SOURCE_URL).clicked() {
+            if theme::link(ui, "github.com/KruxSYS/plexdio").on_hover_text(super::brand::SOURCE_URL).clicked() {
                 open = Some(super::brand::SOURCE_URL);
             }
         });

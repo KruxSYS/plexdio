@@ -445,7 +445,7 @@ fn filter_chips(ui: &mut egui::Ui, lib: &LibraryModel, f: &mut LibFilters, full:
                 }
             });
         });
-        if f.active() && ui.link(RichText::new("Clear filters").size(13.0)).clicked() {
+        if f.active() && theme::link(ui, RichText::new("Clear filters").size(13.0)).clicked() {
             *f = LibFilters::default();
         }
     });

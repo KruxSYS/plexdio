@@ -128,6 +128,14 @@ impl RideState {
     /// next game frame uses it).
     pub fn input(&mut self, ui: &egui::Ui, rect: Rect) {
         let (hover, left, right) = ui.input(|i| (i.pointer.hover_pos(), i.key_down(egui::Key::ArrowLeft), i.key_down(egui::Key::ArrowRight)));
+        if crate::ui::layout::is_touch(ui.ctx()) {
+            // Touch: hold or drag on the left or right half of the game to steer that way.
+            let finger = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.primary_down()).map(|p| p.x));
+            let steer = crate::ui::layout::touch_steer(finger, rect.left(), rect.width());
+            self.pending.left = left || steer < 0.0;
+            self.pending.right = right || steer > 0.0;
+            return;
+        }
         if let Some(p) = hover.filter(|p| rect.contains(*p)) {
             let x = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             self.pointer_x = Some(x);

@@ -285,11 +285,11 @@ pub struct SmallTarget {
     pub rect: Rect,
 }
 
-/// Whether a widget rect counts as too small. Thin strips at least 100 long (scroll bars) are
-/// egui's own, drawn over lists that scroll by drag anyway, and are not counted.
+/// Whether a widget rect counts as too small. Scroll bars (strips at most 6 wide, or at most 14
+/// wide and 100 long) are egui's own, over lists that scroll by drag anyway, and are not counted.
 pub fn too_small(rect: Rect) -> bool {
     let (w, h) = (rect.width(), rect.height());
-    let thin_strip = w.min(h) <= 14.0 && w.max(h) >= 100.0;
+    let thin_strip = w.min(h) <= 6.0 || (w.min(h) <= 14.0 && w.max(h) >= 100.0);
     (w < MIN_TARGET - 0.5 || h < MIN_TARGET - 0.5) && !thin_strip
 }
 
@@ -328,6 +328,8 @@ pub fn apply_touch_style(ctx: &Context) {
     style.spacing.scroll = egui::style::ScrollStyle { bar_width: 4.0, ..egui::style::ScrollStyle::floating() };
     style.visuals.handle_shape = egui::style::HandleShape::Circle;
     style.interaction.tooltip_delay = 10.0;
+    // Selectable text would grab drags meant for scrolling (and make every label a target).
+    style.interaction.selectable_labels = false;
     ctx.set_style_of(egui::Theme::Dark, style);
     set_touch(ctx, true);
 }
