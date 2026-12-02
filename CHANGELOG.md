@@ -10,6 +10,37 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Android draws with OpenGL ES** (egui_glow). The CPU rasteriser remains as an automatic
+  fallback and can be forced with `--ez plexdio_cpu true`.
+- **The CPU path is faster.** On the test emulator, scrolling the album grid went from 62 to 43 ms
+  per frame and the track list from 49 to 35 ms. The changes:
+  - a direct window buffer instead of a new 10 MB buffer and a per-pixel swizzle each frame;
+  - the per-frame crates built at opt-level 3;
+  - no primitive cache while scrolling;
+  - at most four artwork uploads per frame.
+
+  Details are in `docs/android-perf.md`.
+- **Fewer repaints.** An idle screen draws nothing. While music plays, the touch mini bar redraws
+  once a second instead of four times. A playback error no longer redraws every frame.
+- **Swiping Plexdio away from Recents now stops playback and quits.** Use Home or Back to keep
+  listening. The next launch restores the queue, paused.
+
+### Added
+
+- `--ez plexdio_profile true` launch extra: frame and lifecycle timings in logcat.
+- `tools/android-perf.sh`: scripted scroll, idle, Home, app switch, Back and swipe-away runs.
+
+### Fixed
+
+- **Android: swipe-away while playing hung the app.** The main thread blocked in `onDestroy`, the
+  media controls stopped working, and reopening the app showed the splash screen forever.
+- **Android: system font-size or locale changes recreated the activity**, which ran into the same
+  hang.
+- **Android: the session (queue and position) is saved when the app goes to the background**, so a
+  process the system kills there resumes where it was.
+
 ## [0.2.0] - 2026-12-02
 
 Plexdio now runs on Linux and Android as well as Windows. All three are on the

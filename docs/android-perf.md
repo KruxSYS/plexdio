@@ -69,6 +69,13 @@ and frames per second while scrolling.
 | + opt-level 3 for the hot crates | 55.6 | 107 | 137 | 16.0 | 38.0 | 78 | 30 | 22.3 |
 | + direct window surface, repaint fixes, upload cap | 48.7 | 121 | 129 | 20.4 | 36.8 | 62 | 25 | 27.1 |
 | + primitive cache off (CPU path as committed) | 42.7 | 59 | 43 | 23.4 | 35.3 | 53 | 7 | 28.2 |
+| **Final, CPU fallback** (`--ez plexdio_cpu true`) | 43.6 | 70 | 76 | 22.9 | 36.5 | 55 | 20 | 27.3 |
+| **Final, OpenGL ES (default)** | 48.0 | 79 | 177 | 20.8 | 44.9 | 70 | 177 | 22.2 |
+
+Notes on the last two rows:
+- The final CPU run overlapped a Linux release build on the same host, so it is a little noisier
+  than the row above it. The code is the same.
+- The GL row was measured twice, with the same result (47.7 / 45.9 ms an hour earlier).
 
 Stage averages, baseline → CPU path as committed:
 
@@ -87,24 +94,85 @@ Without the compositor wait, which the baseline did not count, the CPU path's wo
 During Tracks the app is compositor-bound. About 15 ms of each frame waits for SurfaceFlinger,
 which composites the 2.6-megapixel layer on SwiftShader.
 
+Final stage averages, scroll windows only:
+
+| Path | List | ui | tessellate | fill | render | present (lock wait) |
+|---|---|---|---|---|---|---|
+| CPU fallback | Albums | 0.61 | 0.14 | 1.68 | 30.50 | 11.23 (7.06) |
+| CPU fallback | Tracks | 0.53 | 0.15 | 1.81 | 13.23 | 20.81 (15.22) |
+| OpenGL ES | Albums | 0.65 | 0.14 | — | 28.71 | 18.55 |
+| OpenGL ES | Tracks | 0.56 | 0.16 | — | 27.21 | 17.07 |
+
+On GL, "render" is the time spent issuing egui_glow's draw calls and "present" is
+`eglSwapBuffers`. The present includes vsync and the wait for the GPU.
+
+### Why GL is not faster here, and why it is still the default
+
+The emulator's GL is ANGLE on SwiftShader on the host. Every GL call is serialised over the
+emulator's `goldfish_pipe` to a CPU renderer. Issuing about 25 draw batches and their vertex
+uploads therefore costs about 27 ms whatever is on screen, which is why the GL path takes as long
+for Tracks as for Albums.
+
+On a real GPU the same draw calls take a millisecond or two. The CPU rasteriser has to fill
+2.6 megapixels a frame on a single core, which no phone CPU does at 60 fps. GL is therefore the
+default on Android, and the tuned CPU rasteriser is the automatic fallback.
+
+**GL has not been measured on real hardware.** Only the emulator was available for this work. To
+A/B it on a phone, use the same APK:
+
+```sh
+adb install -r Plexdio-<ver>-android.apk
+# sign in once against your server (or mockplex with --es plex_tv_url http://HOST:PORT)
+ANDROID_SERIAL=<serial> PLEX_URL=http://HOST:PORT tools/android-perf.sh out-gl albums tracks idleplay home switch
+ANDROID_SERIAL=<serial> PLEX_URL=http://HOST:PORT EXTRA_ARGS="--ez plexdio_cpu true" tools/android-perf.sh out-cpu albums tracks idleplay home switch
+grep SUMMARY out-gl/summary.txt out-cpu/summary.txt
+```
+
+The tap coordinates in the script are for a 1080×2400 portrait screen. `LIB_TAB`, `ALBUMS_CHIP`,
+`TRACKS_CHIP`, `FIRST_TRACK` and `HOME_TAB` override them for other screens.
+
+### Against the acceptance targets (emulator)
+
+| Target | Result |
+|---|---|
+| Per-frame total during scrolling cut by ≥ 50 % | **Not met as measured.** Wall-clock totals on the CPU path are −30 % (Albums) and −25 % (Tracks). Counting only the app's own work (the baseline did not count the compositor wait): −41 % (Albums) and −57 % (Tracks). |
+| No frame over 50 ms | **Not met.** Worst frame went from 143 to 59–70 ms (Albums) and from 88 to 53–55 ms (Tracks). Frames over 50 ms went from 153 to 43–76 (Albums) and from 115 to 7–20 (Tracks). |
+| ≥ 30 fps while scrolling | **Not met** on this emulator: 23 fps (Albums), 27–28 fps (Tracks), up from 14.6 / 18.3. Tracks is capped by the SwiftShader compositor at about 28–30 fps, whatever the app does. |
+| Idle ≈ 0 fps | Met: 0 frames in 20 s. While music plays, the mini bar draws once a second. |
+| Resume → first frame < 300 ms | Met on the CPU path: 62–114 ms. GL on this emulator: 45–293 ms in the final run, one earlier run 329 ms. Re-creating a SwiftShader EGL surface is slow. |
+| No ANR / input dispatching time-outs | Met in every run. |
+| Audio keeps playing through Home / switch / Back | Met. The media session stays PLAYING and the position advances. |
+| Exit: `on_exit` within 1 s, no ANR | Met: `on_exit` takes 0.5–1.3 ms, and onDestroy is released after 6–158 ms. |
+
+The emulator is not representative of a phone for the first three rows: its GPU and its
+compositor run on the host CPU. The real-device recipe above measures the same thing on a phone.
+
 ## Idle
 
 | Scenario | Baseline | Now |
 |---|---|---|
 | Static screen, nothing playing | 0 frames in 20 s | 0 frames in 20 s |
-| Home while playing (mini bar only) | 4.0 fps, ~28 ms each | 1–2 fps (on each new second of the position), ~20 ms each |
+| Home while playing (mini bar only) | 4.0 fps, ~28 ms each | 1–2 fps, on each new second of the position. GL: ~31 ms per frame. CPU without the primitive cache: ~45 ms per frame, because the whole Home page is re-rasterised each frame. |
 
 ## App switching and exit
 
 | Scenario | Baseline | Now |
 |---|---|---|
-| Home → reopen, resume to first frame presented (3 runs) | 117, 71, 75 ms | see below |
-| App switch → back (3 runs) | 72, 71, 59 ms | see below |
+| Home → reopen, resume to first frame presented (3 runs) | 117, 71, 75 ms | CPU 114, 97, 70 ms; GL 293, 219, 229 ms |
+| App switch → back (3 runs) | 72, 71, 59 ms | CPU 74, 62, 75 ms; GL 182, 145, 45 ms |
+| Main thread in onPause / onStop / onResume | not measured | 0–1 ms |
+| Main thread in surfaceDestroyed (native releases the window) | not measured | CPU 1–5 ms; GL 4–166 ms (EGL surface release) |
 | Background frame (once a second, no window) | ≤ 15–20 ms, typically 1 ms | unchanged |
 | Playback in the background (Home, switch, Back) | keeps playing | keeps playing |
 | Swipe-away from Recents while playing | **hang**: "Destroy timeout of remove-task", the process stays playing with a dead UI, relaunch shows the splash screen forever | quits: `on_exit` 0.5 ms, onDestroy released after 158 ms, process gone, relaunch draws its first frame after 270 ms |
-| Cold start, first frame presented | 320–390 ms | ~270 ms |
+| Cold start, first frame presented | 320–390 ms | CPU ~270 ms; GL 460–535 ms (about 430 ms of it is setting up EGL on SwiftShader) |
 | ANR / "Input dispatching timed out" | none | none |
+
+"Destroy timeout of remove-task" still appears in logcat on a swipe-away. Android logs it when
+the activity is not destroyed within 1 s of the task removal. The Java timings show that our main
+thread is idle during that second: onPause returned after 0 ms, and the system only starts stopping
+the activity once its close transition is over. The process then exits cleanly. The baseline logged
+the same line, and there the main thread then hung in onDestroy for good.
 
 ## What was changed, and why
 
@@ -127,8 +195,14 @@ which composites the 2.6-megapixel layer on SwiftShader.
    | arm64 `.so` | 23.2 MB | 25.0 MB |
    | x86_64 `.so` | 27.3 MB | 28.3 MB |
 
-   Desktop builds get the same overrides. The Linux binary size before and after is in the
-   size table at the end.
+   Desktop builds get the same overrides.
+
+   | Linux | Before | After |
+   |---|---|---|
+   | Binary | 29.2 MB | 31.4 MB |
+   | Tarball | 15.8 MB | 17.1 MB |
+
+   The final APK, with the GL backend added, is 71.7 MB.
 3. **Window surface (Android only).** On Android softbuffer allocated a new, zeroed 10 MB buffer
    for every frame, so page faults showed up as "fill", and it swizzled every pixel BGRA→RGBA on
    present. `ui/surface.rs` now:
@@ -174,3 +248,36 @@ which composites the 2.6-megapixel layer on SwiftShader.
    System font-size, locale and similar configuration changes were not in the manifest's
    `configChanges`, so they recreated the activity and hit the same hang. They are now handled
    without recreating it. The app has its own text size setting and ignores those changes.
+8. **OpenGL ES on Android** (`ui/gl.rs`). egui_glow draws on an EGL window surface. The EGL
+   context and the painter (fonts and artwork textures) live for the app's lifetime; only the
+   window surface is released on suspend and re-created on resume.
+   - If EGL or the painter fails, the app logs it and uses the CPU path.
+   - `--ez plexdio_cpu true` forces the CPU path.
+   - The Now playing visualiser becomes a texture drawn under egui's shapes.
+   - Desktop rendering is unchanged.
+
+## Tried and dropped
+
+All measured on the same emulator:
+
+| Change | Result |
+|---|---|
+| Drawing artwork as a plain textured quad instead of a rounded rectangle | 43.3 vs 42.7 ms: no gain. Corner tessellation is not the cost. |
+| Damage-only present (copy only changed rows; `ANativeWindow_lock` with a dirty rectangle) | Worse: lock wait 18–33 ms. Android copies the unchanged area back from the previous buffer inside the lock, which costs more than the copy it saves. |
+| Skipping the frame clear when egui's first shape covers the screen | No effect. The app's first shape is not a full-screen rectangle, so the 1.7 ms clear stays. |
+| Reduced render resolution (compositor upscaling) | Not done. Text and art would be softer, which is a product decision. It could be offered as an opt-in setting. |
+
+## Screenshots
+
+Same emulator, 1080×2400, scaled to half size:
+
+| Before: Tracks | After: Tracks (GL) | Before: Albums | After: Albums (GL) |
+|---|---|---|---|
+| ![](perf/before-tracks.png) | ![](perf/after-tracks.png) | ![](perf/before-albums.png) | ![](perf/after-albums.png) |
+
+| Right after resume (GL, app switch) | Right after resume (CPU, Home) | Relaunch after swipe-away |
+|---|---|---|
+| ![](perf/after-resumed-gl.png) | ![](perf/after-resumed-cpu.png) | ![](perf/after-swipe-relaunch.png) |
+
+Each was taken within 3 s of the event. They show the current content, with the playing track
+highlighted, and no black or stale frame. Raw summaries are in `docs/perf/*-summary.txt`.

@@ -1,0 +1,92 @@
+== 2026-12-02T10:05:32+00:00 device emulator-5554, scenarios: albums tracks idle idleplay home switch back swipe
+== albums
+[albums] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+frame profile: 0.7 fps; per frame total 47.19 ms (max 56.5, 2 over 50 ms), ui 0.32, tessellate 0.10, fill 1.36, egui render 38.41 (23 shapes), video 0.00, present 7.00 (lock 4.13)
+frame profile: 21.4 fps; per frame total 46.47 ms (max 59.3, 13 over 50 ms), ui 0.81, tessellate 0.13, fill 1.72, egui render 33.91 (23 shapes), video 0.00, present 9.90 (lock 5.91)
+frame profile: 19.4 fps; per frame total 51.36 ms (max 60.4, 25 over 50 ms), ui 0.95, tessellate 0.15, fill 2.01, egui render 36.99 (23 shapes), video 0.00, present 11.26 (lock 6.21)
+frame profile: 23.2 fps; per frame total 43.02 ms (max 69.7, 1 over 50 ms), ui 0.61, tessellate 0.12, fill 1.50, egui render 27.44 (23 shapes), video 0.00, present 13.35 (lock 9.41)
+frame profile: 22.0 fps; per frame total 45.41 ms (max 59.3, 10 over 50 ms), ui 0.65, tessellate 0.15, fill 1.61, egui render 31.23 (23 shapes), video 0.00, present 11.77 (lock 7.96)
+frame profile: 21.0 fps; per frame total 47.40 ms (max 60.9, 15 over 50 ms), ui 0.63, tessellate 0.15, fill 1.74, egui render 33.50 (23 shapes), video 0.00, present 11.39 (lock 7.22)
+frame profile: 21.8 fps; per frame total 45.78 ms (max 59.6, 6 over 50 ms), ui 0.50, tessellate 0.14, fill 1.84, egui render 32.36 (23 shapes), video 0.00, present 10.94 (lock 6.42)
+frame profile: 27.6 fps; per frame total 36.09 ms (max 50.3, 2 over 50 ms), ui 0.35, tessellate 0.12, fill 1.49, egui render 24.12 (24 shapes), video 0.00, present 10.01 (lock 5.97)
+frame profile: 26.4 fps; per frame total 37.72 ms (max 52.2, 2 over 50 ms), ui 0.35, tessellate 0.12, fill 1.53, egui render 24.48 (24 shapes), video 0.00, present 11.24 (lock 7.40)
+  SUMMARY albums.log: mean total 43.6 ms/frame, max 69.7 ms, frames > 50 ms: 76, fps while scrolling (windows >= 5 fps): 22.9
+== tracks
+[tracks] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+frame profile: 1.5 fps; per frame total 37.47 ms (max 47.7, 0 over 50 ms), ui 0.52, tessellate 0.12, fill 1.80, egui render 13.37 (23 shapes), video 0.00, present 21.65 (lock 14.22)
+frame profile: 28.2 fps; per frame total 35.36 ms (max 53.1, 1 over 50 ms), ui 0.51, tessellate 0.15, fill 1.63, egui render 12.20 (24 shapes), video 0.00, present 20.88 (lock 15.94)
+frame profile: 27.8 fps; per frame total 35.78 ms (max 51.2, 1 over 50 ms), ui 0.57, tessellate 0.15, fill 1.83, egui render 13.23 (24 shapes), video 0.00, present 20.00 (lock 14.17)
+frame profile: 28.7 fps; per frame total 34.72 ms (max 50.9, 1 over 50 ms), ui 0.56, tessellate 0.15, fill 1.84, egui render 13.29 (24 shapes), video 0.00, present 18.88 (lock 14.11)
+frame profile: 24.6 fps; per frame total 40.45 ms (max 51.3, 9 over 50 ms), ui 0.55, tessellate 0.14, fill 1.99, egui render 14.22 (24 shapes), video 0.00, present 23.55 (lock 17.42)
+frame profile: 26.5 fps; per frame total 37.60 ms (max 54.5, 4 over 50 ms), ui 0.64, tessellate 0.16, fill 1.96, egui render 14.25 (24 shapes), video 0.00, present 20.59 (lock 14.63)
+frame profile: 28.8 fps; per frame total 34.62 ms (max 47.7, 0 over 50 ms), ui 0.46, tessellate 0.14, fill 1.78, egui render 12.96 (23 shapes), video 0.00, present 19.27 (lock 14.34)
+frame profile: 26.7 fps; per frame total 37.26 ms (max 50.9, 4 over 50 ms), ui 0.43, tessellate 0.14, fill 1.67, egui render 12.49 (23 shapes), video 0.00, present 22.53 (lock 15.94)
+  SUMMARY tracks.log: mean total 36.5 ms/frame, max 54.5 ms, frames > 50 ms: 20, fps while scrolling (windows >= 5 fps): 27.3
+== idle
+[idle] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+[idle] profile lines in 20 s (one per 2 s window with any frame): 0
+== idleplay
+  playback: state=PLAYING(3), position=0
+[idleplay] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+frame profile: 1.0 fps; per frame total 65.62 ms (max 80.2, 2 over 50 ms), ui 4.80, tessellate 0.12, fill 1.88, egui render 48.61 (31 shapes), video 0.00, present 10.22 (lock 5.47)
+frame profile: 2.5 fps; per frame total 49.28 ms (max 50.3, 1 over 50 ms), ui 0.58, tessellate 0.11, fill 1.60, egui render 38.70 (31 shapes), video 0.00, present 8.29 (lock 4.78)
+frame profile: 1.9 fps; per frame total 52.69 ms (max 66.7, 1 over 50 ms), ui 0.59, tessellate 0.11, fill 1.55, egui render 41.67 (31 shapes), video 0.00, present 8.77 (lock 4.88)
+frame profile: 1.0 fps; per frame total 72.64 ms (max 80.3, 3 over 50 ms), ui 5.25, tessellate 0.18, fill 2.83, egui render 54.31 (31 shapes), video 0.00, present 10.08 (lock 5.08)
+frame profile: 1.5 fps; per frame total 67.07 ms (max 67.4, 3 over 50 ms), ui 0.78, tessellate 0.13, fill 2.02, egui render 53.74 (31 shapes), video 0.00, present 10.39 (lock 5.42)
+frame profile: 1.5 fps; per frame total 66.69 ms (max 67.5, 3 over 50 ms), ui 0.86, tessellate 0.17, fill 2.09, egui render 53.66 (31 shapes), video 0.00, present 9.92 (lock 5.23)
+frame profile: 1.5 fps; per frame total 68.78 ms (max 69.8, 3 over 50 ms), ui 0.98, tessellate 0.17, fill 2.26, egui render 54.63 (31 shapes), video 0.00, present 10.74 (lock 5.91)
+frame profile: 1.3 fps; per frame total 60.99 ms (max 70.9, 4 over 50 ms), ui 2.49, tessellate 0.14, fill 2.09, egui render 47.00 (31 shapes), video 0.00, present 9.26 (lock 5.28)
+frame profile: 1.0 fps; per frame total 69.33 ms (max 69.9, 2 over 50 ms), ui 1.28, tessellate 0.17, fill 2.69, egui render 55.14 (31 shapes), video 0.00, present 10.04 (lock 4.88)
+== home
+  playback: state=PLAYING(3), position=0
+  [home 1] in background: state=PLAYING(3), position=5086
+  [home 2] in background: state=PLAYING(3), position=5340
+  [home 3] in background: state=PLAYING(3), position=5562
+[home] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+12-02 10:08:13.475 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 0.7 ms
+12-02 10:08:16.429 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: window created in 0.0 ms
+12-02 10:08:16.544 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: resume to first frame presented 114.4 ms
+12-02 10:08:20.544 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 0.5 ms
+12-02 10:08:23.545 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: window created in 0.0 ms
+12-02 10:08:23.641 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: resume to first frame presented 96.5 ms
+12-02 10:08:27.818 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 114.9 ms
+12-02 10:08:30.665 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: window created in 0.0 ms
+12-02 10:08:30.735 I/Plexdio (18819): [plexdio::ui::runner] lifecycle: resume to first frame presented 69.8 ms
+  slowest background frame ms: 7.35
+  after: state=PLAYING(3), position=3
+== switch
+  playback: state=PLAYING(3), position=0
+  [switch 1] in background: state=PLAYING(3), position=5913
+  [switch 2] in background: state=PLAYING(3), position=5735
+  [switch 3] in background: state=PLAYING(3), position=6017
+[switch] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+12-02 10:08:51.672 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 0.5 ms
+12-02 10:08:55.033 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: window created in 0.0 ms
+12-02 10:08:55.107 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: resume to first frame presented 73.9 ms
+12-02 10:08:58.600 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 0.6 ms
+12-02 10:09:02.171 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: window created in 0.0 ms
+12-02 10:09:02.233 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: resume to first frame presented 62.0 ms
+12-02 10:09:05.749 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 0.6 ms
+12-02 10:09:09.332 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: window created in 0.0 ms
+12-02 10:09:09.408 I/Plexdio (18998): [plexdio::ui::runner] lifecycle: resume to first frame presented 75.2 ms
+  slowest background frame ms: 7.89
+  after: state=PLAYING(3), position=53
+== back
+  playback: state=PLAYING(3), position=0
+  [back] in background: state=PLAYING(3), position=0
+[back] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+12-02 10:09:30.596 I/Plexdio (19182): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 0.6 ms
+12-02 10:09:31.605 I/Plexdio (19182): [plexdio::ui::runner] lifecycle: background frame 7.04 ms
+12-02 10:09:32.607 I/Plexdio (19182): [plexdio::ui::runner] lifecycle: background frame 1.78 ms
+12-02 10:09:33.609 I/Plexdio (19182): [plexdio::ui::runner] lifecycle: background frame 1.75 ms
+12-02 10:09:34.610 I/Plexdio (19182): [plexdio::ui::runner] lifecycle: background frame 0.85 ms
+== swipe
+  playback: state=PLAYING(3), position=6
+[swipe] ANR/input timeouts: 0; Choreographer 'Skipped frames' lines: 0
+12-02 10:09:52.734 I/ActivityTaskManager(  711): Destroy timeout of remove-task, attempt to kill Task{7589176 #1069 type=standard A=10220:com.kruxsys.plexdio}
+12-02 10:09:53.003 I/Plexdio (19311): [plexdio::ui::runner] lifecycle: suspended, window released and session saved in 137.8 ms
+12-02 10:09:53.008 I/Plexdio (19311): [plexdio::ui::runner] lifecycle: activity destroyed, leaving the event loop
+12-02 10:09:53.009 I/Plexdio (19311): [plexdio::ui::runner] lifecycle: on_exit took 1.3 ms
+12-02 10:09:53.013 I/Plexdio (19311): [plexdio::platform::android] Plexdio exiting (app dropped)
+  [swipe] process: gone; session: not playing
+  [swipe] relaunch: resume to first frame presented 523.7 ms

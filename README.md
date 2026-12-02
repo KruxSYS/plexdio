@@ -371,6 +371,8 @@ cannot update one already installed. `versionCode` comes from the version (`1.2.
   and removes the notification.
 - **Back** closes the action sheet or dialog, then the Queue/Lyrics sheet, then the Now Playing
   sheet, then goes back a page; at the root it leaves the task, with playback continuing.
+  **Swiping Plexdio away from Recents stops playback and quits;** use Home or Back to keep
+  listening. The next launch restores the queue, paused.
 - **Differences from Windows:** no tray, mini-player, Discord, autostart or self-updates (install a
   new APK). "Display" replaces the window-behaviour settings, and Settings → *Text size* (100–130 %)
   replaces the desktop zoom. Updates are the APK's business, so the update card is hidden.
@@ -380,6 +382,24 @@ cannot update one already installed. `versionCode` comes from the version (`1.2.
   the position advancing), the on-screen keyboard in Search, the Back sequence, rotation to
   landscape and back, and sign-out. The arm64 build is compiled and signed but has **not** been run
   on a real phone.
+
+### Android performance / profiling
+
+Plexdio draws with OpenGL ES on Android. If GL cannot start, it falls back to the CPU rasteriser,
+and the app logs which one it uses. The CPU fallback has its own speed-ups: a direct window
+buffer, crates built at opt-level 3 and fewer repaints. Swipe-away and system font or locale
+changes no longer hang the app. To profile on a device or the emulator:
+
+```sh
+adb shell am start -n com.kruxsys.plexdio/.MainActivity --ez plexdio_profile true   # frame + lifecycle timings
+adb shell am start -n com.kruxsys.plexdio/.MainActivity --ez plexdio_cpu true       # force the CPU renderer (A/B)
+adb logcat -s Plexdio:I
+ANDROID_SERIAL=<device> tools/android-perf.sh out/   # scripted scroll, idle, Home, switch, Back, swipe-away
+```
+
+The measurements, before and after numbers, and what was changed and why are in
+[docs/android-perf.md](docs/android-perf.md). The numbers come from an emulator whose GPU and
+compositor run on the host CPU. The GL path has not been measured on real hardware yet.
 
 ## Touch layout
 
