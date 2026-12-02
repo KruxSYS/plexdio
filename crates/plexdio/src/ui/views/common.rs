@@ -4,6 +4,7 @@
 use crate::library_model::{Id, LibraryModel};
 use crate::ui::art::{ArtCache, Shape};
 use crate::ui::icons::{self, Icon};
+use crate::ui::layout;
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense};
 use std::sync::Arc;
@@ -102,6 +103,9 @@ pub struct Selection {
     anchor: Option<usize>,
     /// The list is this playlist (selection can be removed from it).
     pub playlist: Option<Id>,
+    /// Touch multi-select mode (entered by a long press): taps toggle rows, the selection bar
+    /// shows even for one row, Back leaves it.
+    pub mode: bool,
 }
 
 impl Selection {
@@ -116,6 +120,20 @@ impl Selection {
     /// More than one row selected: menus and the selection bar act on all of them.
     pub fn is_multi(&self) -> bool {
         self.rows.len() > 1
+    }
+
+    /// Touch: a long press on `row` starts multi-select with that row.
+    pub fn start_mode(&mut self, list: &str, row: usize, ids: &[Id], playlist: Option<Id>) {
+        self.click(list, row, ids, false, false, playlist);
+        self.mode = true;
+    }
+
+    /// Touch: a tap in multi-select toggles the row; the mode ends with the last row.
+    pub fn toggle_in_mode(&mut self, list: &str, row: usize, ids: &[Id], playlist: Option<Id>) {
+        self.click(list, row, ids, true, false, playlist);
+        if self.rows.is_empty() {
+            self.clear();
+        }
     }
 
     /// Apply a click on `row` of `list` (`toggle` = Ctrl, `range` = Shift).
@@ -197,6 +215,44 @@ pub struct ViewCtx<'a> {
     pub offline: &'a crate::cache::offline::OfflineState,
     /// Songs fully in the streamed-audio cache.
     pub cached: &'a std::collections::HashSet<Id>,
+    /// Touch layout state; `None` in the desktop layout.
+    pub touch: Option<&'a mut TouchView>,
+}
+
+/// What the touch layout's views share with the shell.
+#[derive(Debug, Default)]
+pub struct TouchView {
+    /// The ⋮ action sheet to show.
+    pub sheet: Option<MenuSheet>,
+    /// The playlist in Edit mode (remove buttons and drag handles on its rows).
+    pub edit: Option<Id>,
+}
+
+/// Content of the touch action sheet: the same menus the desktop shows on right-click.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuSheet {
+    Track { id: Id, ids: Vec<Id>, row: usize, playlist: Option<Id> },
+    /// The multi-selection (`selection_menu`).
+    Selection,
+    /// Rename/delete a playlist (its page's ⋮).
+    Playlist(Id),
+}
+
+impl ViewCtx<'_> {
+    pub fn is_touch(&self) -> bool {
+        self.touch.is_some()
+    }
+
+    /// The playlist page in touch Edit mode, if any.
+    pub fn editing(&self) -> Option<Id> {
+        self.touch.as_ref().and_then(|t| t.edit)
+    }
+
+    pub fn open_sheet(&mut self, sheet: MenuSheet) {
+        if let Some(t) = self.touch.as_deref_mut() {
+            t.sheet = Some(sheet);
+        }
+    }
 }
 
 pub fn fmt_duration(ms: u64) -> String {
@@ -264,6 +320,9 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, can_back: bool) -> bool {
 /// Play / shuffle / radio buttons for a collection.
 pub fn play_buttons(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], radio: Option<RadioSeed>) {
     ui.horizontal(|ui| {
+        if ctx.is_touch() {
+            ui.spacing_mut().item_spacing.x = 2.0;
+        }
         if icons::round_button(ui, Icon::Play, 46.0).on_hover_text("Play").clicked() && !ids.is_empty() {
             ctx.actions.push(UiAction::Play(ids.to_vec(), 0));
         }
@@ -378,11 +437,12 @@ pub fn track_table_at(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: Ta
     }
     ctx.selection.validate(salt, ids);
     ctx.selection.keys(ui, salt, ids, opts.playlist);
+    let row_h = if ctx.is_touch() { layout::ROW_H } else { ROW_H };
     let mut area = egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]);
     if let Some(row) = scroll_to {
-        area = area.vertical_scroll_offset(row as f32 * (ROW_H + ui.spacing().item_spacing.y));
+        area = area.vertical_scroll_offset(row as f32 * (row_h + ui.spacing().item_spacing.y));
     }
-    area.show_rows(ui, ROW_H, ids.len(), |ui, range| {
+    area.show_rows(ui, row_h, ids.len(), |ui, range| {
             for row in range {
                 track_row(ui, ctx, ids, opts, row, salt);
             }
@@ -391,6 +451,10 @@ pub fn track_table_at(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: Ta
 
 /// One track row, drawn at the cursor. Used by both the virtualised table and inline lists.
 pub fn track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: TableOpts, row: usize, list: &str) {
+    if ctx.is_touch() {
+        touch_track_row(ui, ctx, ids, opts, row, list);
+        return;
+    }
     let id = ids[row];
     let Some(t) = ctx.lib.track(id) else { return };
     let sense = if opts.playlist.is_some() { Sense::click_and_drag() } else { Sense::click() };
@@ -484,6 +548,173 @@ pub fn track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: TableOp
     });
 }
 
+/// Touch track row ([`layout::ROW_H`] tall): art, title and artist, album and duration when there
+/// is room, and a ⋮ button for the menu. Tap plays, long press starts multi-select. In playlist
+/// Edit mode: a remove button in front and a drag handle instead of ⋮.
+fn touch_track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: TableOpts, row: usize, list: &str) {
+    let id = ids[row];
+    let Some(t) = ctx.lib.track(id) else { return };
+    let editing = opts.playlist.is_some() && ctx.editing() == opts.playlist;
+    let select_mode = ctx.selection.mode && ctx.selection.list == list;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), layout::ROW_H), Sense::click());
+    let playing = ctx.now_playing == Some(id);
+    let selected = ctx.selection.contains(list, row);
+    if selected {
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::SELECTED);
+        theme::selection_marker(ui.painter(), rect);
+    } else if resp.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::CARD_HOVER);
+    }
+    let cy = rect.center().y;
+    let slot = |x: f32| Rect::from_min_size(egui::pos2(x, cy - layout::MIN_TARGET / 2.0), egui::vec2(layout::MIN_TARGET, layout::MIN_TARGET));
+    let mut x = rect.left() + 4.0;
+    let mut remove = None;
+    if editing {
+        let r = slot(x);
+        let b = ui.interact(r, resp.id.with("remove"), Sense::click());
+        icons::paint(ui.painter(), Rect::from_center_size(r.center(), egui::vec2(18.0, 18.0)), Icon::Close, if b.is_pointer_button_down_on() { theme::ERROR } else { theme::TEXT_DIM });
+        remove = Some(b);
+        x += layout::MIN_TARGET;
+    } else if select_mode {
+        let c = slot(x).center();
+        if selected {
+            ui.painter().circle_filled(c, 11.0, theme::ACCENT);
+            let tick = egui::Stroke::new(2.0, theme::ON_ACCENT);
+            ui.painter().line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(-1.5, 4.0)], tick);
+            ui.painter().line_segment([c + egui::vec2(-1.5, 4.0), c + egui::vec2(5.0, -4.0)], tick);
+        } else {
+            ui.painter().circle_stroke(c, 11.0, egui::Stroke::new(1.5, theme::TEXT_DIM));
+        }
+        x += layout::MIN_TARGET;
+    }
+    x += 4.0;
+    if opts.art {
+        let r = Rect::from_min_size(egui::pos2(x, cy - 24.0), egui::vec2(48.0, 48.0));
+        ctx.art.paint(ui, r, t.thumb.as_deref(), &t.album, Shape::Rounded(theme::RADIUS_U8));
+        if playing {
+            ui.painter().rect_filled(r, theme::RADIUS, theme::scrim(0.55));
+            icons::paint(ui.painter(), r.shrink(14.0), Icon::Volume, theme::ACCENT);
+        }
+        x += 60.0;
+    } else {
+        let num = if opts.track_numbers { t.index as usize } else { row + 1 };
+        if playing {
+            icons::paint(ui.painter(), Rect::from_center_size(egui::pos2(x + 14.0, cy), egui::vec2(18.0, 18.0)), Icon::Volume, theme::ACCENT);
+        } else {
+            ui.painter().text(egui::pos2(x + 24.0, cy), Align2::RIGHT_CENTER, num.to_string(), FontId::proportional(14.0), theme::TEXT_DIM);
+        }
+        x += 38.0;
+    }
+    let trail = slot(rect.right() - layout::MIN_TARGET - 2.0);
+    let (show_album, show_dur) = layout::row_columns(rect.width());
+    let dur_w = if show_dur { 52.0 } else { 0.0 };
+    let album_w = if show_album && opts.album { (rect.width() * 0.26).min(280.0) } else { 0.0 };
+    let text_right = trail.left() - dur_w - album_w - 8.0;
+    let title_w = (text_right - x).max(40.0);
+    let title_color = if playing { theme::ACCENT } else { theme::TEXT };
+    clipped(ui, egui::pos2(x, cy - 10.0), &t.title, 15.5, title_color, title_w, Align2::LEFT_CENTER);
+    let mut sub = t.display_artist().to_string();
+    if ctx.offline.has(id) {
+        sub = format!("↓ {sub}");
+    }
+    clipped(ui, egui::pos2(x, cy + 11.0), &sub, 13.0, theme::TEXT_DIM, title_w, Align2::LEFT_CENTER);
+    if album_w > 0.0 {
+        clipped(ui, egui::pos2(text_right + 8.0, cy), &t.album, 13.5, theme::TEXT_DIM, album_w - 8.0, Align2::LEFT_CENTER);
+    }
+    if show_dur {
+        ui.painter().text(egui::pos2(trail.left() - 4.0, cy), Align2::RIGHT_CENTER, fmt_duration(t.duration_ms as u64), FontId::proportional(13.5), theme::TEXT_DIM);
+    }
+    // Trailing control: drag handle in Edit mode, ⋮ otherwise.
+    if editing {
+        let handle = ui.interact(trail, resp.id.with("handle"), Sense::drag());
+        icons::paint(ui.painter(), Rect::from_center_size(trail.center(), egui::vec2(22.0, 22.0)), Icon::Handle, if handle.dragged() { theme::ACCENT } else { theme::TEXT_DIM });
+        if let Some(pl) = opts.playlist {
+            playlist_drag(ui, ctx, pl, row, rect, &handle);
+        }
+    } else {
+        let more = ui.interact(trail, resp.id.with("more"), Sense::click());
+        icons::paint(ui.painter(), Rect::from_center_size(trail.center(), egui::vec2(22.0, 22.0)), Icon::More, if more.is_pointer_button_down_on() { theme::TEXT } else { theme::TEXT_DIM });
+        if more.clicked() {
+            if ctx.selection.is_multi() && selected {
+                ctx.open_sheet(MenuSheet::Selection);
+            } else {
+                ctx.open_sheet(MenuSheet::Track { id, ids: ids.to_vec(), row, playlist: opts.playlist });
+            }
+        }
+    }
+    if let (Some(b), Some(pl)) = (remove, opts.playlist) {
+        if b.clicked() {
+            ctx.actions.push(UiAction::RemoveFromPlaylist(pl, vec![row]));
+            return;
+        }
+    }
+    if editing {
+        return;
+    }
+    let (held, tap) = layout::long_press(ui, &resp);
+    if held {
+        ctx.selection.start_mode(list, row, ids, opts.playlist);
+    } else if tap {
+        if select_mode {
+            ctx.selection.toggle_in_mode(list, row, ids, opts.playlist);
+        } else {
+            ctx.actions.push(UiAction::Play(ids.to_vec(), row));
+        }
+    }
+}
+
+/// The touch action sheet: the right-click menus of the desktop, as a full-width bottom sheet.
+/// Call once per frame after the page.
+pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
+    let Some(sheet) = ctx.touch.as_ref().and_then(|t| t.sheet.clone()) else { return };
+    let screen = ui.ctx().content_rect();
+    let ins = layout::insets(ui.ctx());
+    let area = egui::Modal::default_area(egui::Id::unique("action-sheet")).anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -ins.bottom));
+    let frame = egui::Frame::popup(&ui.ctx().global_style()).inner_margin(egui::Margin::symmetric(12, 12)).corner_radius(0);
+    let width = (screen.width() - ins.left - ins.right - 24.0).min(640.0);
+    let modal = egui::Modal::new(egui::Id::unique("action-sheet-modal")).area(area).frame(frame).show(ui.ctx(), |ui| {
+        ui.set_width(width);
+        // Flat list rows rather than boxed buttons.
+        let wv = &mut ui.visuals_mut().widgets;
+        for w in [&mut wv.inactive, &mut wv.hovered, &mut wv.active] {
+            w.bg_stroke = egui::Stroke::NONE;
+        }
+        wv.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| match &sheet {
+            MenuSheet::Track { id, ids, row, playlist } => {
+                if let Some(t) = ctx.lib.track(*id) {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), Sense::hover());
+                        ctx.art.paint(ui, r, t.thumb.as_deref(), &t.album, Shape::Rounded(theme::RADIUS_U8));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(t.title.as_ref()).strong());
+                            ui.label(RichText::new(t.display_artist()).small().color(theme::TEXT_DIM));
+                        });
+                    });
+                    ui.separator();
+                }
+                track_menu(ui, ctx, *id, ids, *row, *playlist);
+            }
+            MenuSheet::Selection => selection_menu(ui, ctx),
+            MenuSheet::Playlist(id) => {
+                if ui.button("Rename…").clicked() {
+                    ctx.actions.push(UiAction::RenamePlaylist(*id));
+                    ui.close();
+                }
+                if ui.button("Delete playlist…").clicked() {
+                    ctx.actions.push(UiAction::DeletePlaylist(*id));
+                    ui.close();
+                }
+            }
+        });
+    });
+    if modal.should_close() {
+        if let Some(t) = ctx.touch.as_deref_mut() {
+            t.sheet = None;
+        }
+    }
+}
+
 /// Id of the playlist row being dragged (egui temp memory; cleared by [`end_playlist_drag`]).
 fn drag_id(playlist: Id) -> egui::Id {
     egui::Id::unique(("playlist-drag", playlist))
@@ -567,9 +798,10 @@ fn selection_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
 /// Floating bar with actions for the selection, shown while two or more tracks are selected.
 /// Draw it last on the page, `bottom` is the bottom edge of the content area.
 pub fn selection_bar(ui: &mut egui::Ui, ctx: &mut ViewCtx, bottom: egui::Pos2) {
-    if !ctx.selection.is_multi() {
+    if !(ctx.selection.is_multi() || ctx.selection.mode) {
         return;
     }
+    let touch = ctx.is_touch();
     let ids = ctx.selection.ids.clone();
     let rows: Vec<usize> = ctx.selection.rows.iter().copied().collect();
     let playlist = ctx.selection.playlist;
@@ -596,6 +828,9 @@ pub fn selection_bar(ui: &mut egui::Ui, ctx: &mut ViewCtx, bottom: egui::Pos2) {
                         if icons::button(ui, Icon::Trash, 26.0, false).on_hover_text("Remove from this playlist").clicked() {
                             ctx.actions.push(UiAction::RemoveFromPlaylist(pl, rows.clone()));
                         }
+                    }
+                    if touch && icons::button(ui, Icon::More, 26.0, false).clicked() {
+                        ctx.open_sheet(MenuSheet::Selection);
                     }
                     ui.separator();
                     if icons::button(ui, Icon::Close, 22.0, false).on_hover_text("Clear the selection (Esc)").clicked() {
@@ -731,7 +966,7 @@ pub fn card_grid_at<'a>(
         ui.label(RichText::new("Nothing here").color(theme::TEXT_DIM));
         return;
     }
-    let (cols, w, row_h) = grid_metrics(ui.available_width());
+    let (cols, w, row_h) = grid_metrics(ui, ui.available_width());
     let rows = n.div_ceil(cols);
     let mut area = egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]);
     if let Some(i) = scroll_to {
@@ -747,7 +982,11 @@ pub fn card_grid_at<'a>(
 const GRID_GAP: f32 = 14.0;
 
 /// Columns, card width and row height for a card grid `avail` points wide.
-fn grid_metrics(avail: f32) -> (usize, f32, f32) {
+fn grid_metrics(ui: &egui::Ui, avail: f32) -> (usize, f32, f32) {
+    if layout::is_touch(ui.ctx()) {
+        let (cols, w) = layout::grid_columns(avail);
+        return (cols, w, w + 54.0 + GRID_GAP);
+    }
     let cols = ((avail + GRID_GAP) / (CARD_W + GRID_GAP)).floor().max(1.0) as usize;
     let w = ((avail + GRID_GAP) / cols as f32 - GRID_GAP).max(120.0);
     (cols, w, w + 54.0 + GRID_GAP)
@@ -792,7 +1031,7 @@ pub fn card_grid_inline<'a>(
         ui.label(RichText::new("Nothing here").color(theme::TEXT_DIM));
         return;
     }
-    let (cols, w, _) = grid_metrics(ui.available_width());
+    let (cols, w, _) = grid_metrics(ui, ui.available_width());
     for r in 0..n.div_ceil(cols) {
         grid_row(ui, art, n, round, cols, w, r, &item, &mut on_click);
     }
@@ -811,8 +1050,10 @@ pub fn card_row<'a>(
     egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
+            // Touch: narrower cards, so the next one peeks in and invites a swipe.
+            let w = if layout::is_touch(ui.ctx()) { layout::MIN_CARD_W } else { 160.0 };
             for i in 0..n {
-                let resp = card(ui, art, item(i), round, 160.0);
+                let resp = card(ui, art, item(i), round, w);
                 on_click(i, &resp);
             }
         });

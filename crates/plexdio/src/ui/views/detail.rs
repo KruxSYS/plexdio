@@ -20,6 +20,20 @@ struct Hero<'a> {
 
 /// Big header: art on the left, kind/title/subtitle on the right.
 fn hero(ui: &mut egui::Ui, ctx: &mut ViewCtx, h: Hero) {
+    if ctx.is_touch() {
+        // Touch: stacked and centred: art, then kind, title and subtitle.
+        ui.vertical_centered(|ui| {
+            let side = (ui.available_width() - 64.0).clamp(120.0, 240.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+            ctx.art.paint(ui, rect, h.thumb, h.seed, if h.round { Shape::Circle } else { Shape::Rounded(theme::RADIUS_U8) });
+            ui.add_space(12.0);
+            ui.label(RichText::new(h.kind).small().strong().color(theme::TEXT_DIM));
+            ui.add(egui::Label::new(RichText::new(h.title).size(26.0).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(h.sub).color(theme::TEXT_DIM)).wrap());
+        });
+        ui.add_space(8.0);
+        return;
+    }
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(180.0, 180.0), egui::Sense::hover());
         ctx.art.paint(ui, rect, h.thumb, h.seed, if h.round { Shape::Circle } else { Shape::Rounded(theme::RADIUS_U8) });
@@ -183,7 +197,29 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
     let total: u64 = ids.iter().filter_map(|t| lib.track(*t)).map(|t| t.duration_ms as u64).sum();
     let sub = format!("{}{} · {}", if p.smart { "Smart playlist · " } else { "" }, plural(ids.len(), "track", "tracks"), fmt_long_duration(total));
     hero(ui, ctx, Hero { thumb: p.composite.as_deref(), seed: &p.title, round: false, kind: "PLAYLIST", title: &p.title, sub: &sub });
-    ui.horizontal(|ui| {
+    if ctx.is_touch() {
+        // Touch: the buttons wrap, ⋮ opens a sheet, and Edit turns on remove buttons and drag handles.
+        let editing = ctx.editing() == Some(id);
+        ui.horizontal_wrapped(|ui| {
+            play_buttons(ui, ctx, &ids, None);
+            download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
+            if !p.smart {
+                if icons::button(ui, Icon::More, 26.0, false).clicked() {
+                    ctx.open_sheet(MenuSheet::Playlist(id));
+                }
+                if !ids.is_empty() {
+                    let label = if editing { "Done" } else { "Edit" };
+                    let clicked = if editing { theme::primary_button(ui, label).clicked() } else { theme::secondary_button(ui, label).clicked() };
+                    if clicked {
+                        if let Some(t) = ctx.touch.as_deref_mut() {
+                            t.edit = if editing { None } else { Some(id) };
+                        }
+                        ctx.selection.clear();
+                    }
+                }
+            }
+        });
+    } else { ui.horizontal(|ui| {
         play_buttons(ui, ctx, &ids, None);
         download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
         if !p.smart {
@@ -200,10 +236,11 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
                 }
             });
         }
-    });
+    }); }
     ui.add_space(8.0);
     if ids.is_empty() && !p.smart {
-        ui.label(RichText::new("This playlist is empty. Add songs with right-click → Add to playlist.").color(theme::TEXT_DIM));
+        let how = if ctx.is_touch() { "⋮ → Add to playlist" } else { "right-click → Add to playlist" };
+        ui.label(RichText::new(format!("This playlist is empty. Add songs with {how}.")).color(theme::TEXT_DIM));
         return;
     }
     let playlist = (!p.smart).then_some(id);

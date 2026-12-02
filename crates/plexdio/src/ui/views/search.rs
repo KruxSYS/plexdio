@@ -302,13 +302,19 @@ pub fn search_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut SearchState
         (down, up, i.key_pressed(egui::Key::Enter), i.modifiers.shift)
     });
     let mut refocus = false;
+    let touch = ctx.is_touch();
     ui.horizontal(|ui| {
-        ui.heading("Search");
-        ui.add_space(12.0);
+        // Touch: the top bar says "Search"; the box takes the width (less the clear button).
+        if !touch {
+            ui.heading("Search");
+            ui.add_space(12.0);
+        }
+        let width = if touch { ui.available_width() - crate::ui::layout::MIN_TARGET - 8.0 } else { 420.0 };
         let resp = ui.add(
             egui::TextEdit::singleline(&mut state.query)
-                .hint_text("Artists, albums, songs, playlists and genres")
-                .desired_width(420.0)
+                .min_size(egui::vec2(0.0, crate::ui::layout::target(ui, 0.0)))
+                .hint_text(if touch { "Artists, albums, songs, playlists…" } else { "Artists, albums, songs, playlists and genres" })
+                .desired_width(width)
                 .margin(egui::Margin::symmetric(12, 8)),
         );
         if state.focus || (refocus_box(&resp, enter) && state.cursor.is_some()) {
@@ -331,7 +337,8 @@ pub fn search_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut SearchState
     ui.add_space(10.0);
 
     if state.query.trim().is_empty() {
-        ui.label(RichText::new("Type to search your library. Ctrl+F jumps here.").color(theme::TEXT_DIM));
+        let hint = if touch { "Type to search your library." } else { "Type to search your library. Ctrl+F jumps here." };
+        ui.label(RichText::new(hint).color(theme::TEXT_DIM));
         return;
     }
 

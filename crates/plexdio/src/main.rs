@@ -66,7 +66,11 @@ fn main() {
     let config = Config::load();
     // Re-assert the Run entry on every start so a moved exe keeps working.
     plexdio::win::autostart::apply(config.start_with_windows);
-    let size = config.window_size.unwrap_or([1180.0, 760.0]);
+    let touch = opts.layout == plexdio::ui::layout::LayoutMode::Touch;
+    // The touch layout (here `--touch`, for testing the phone layout) uses the system's window
+    // frame and fits phone-sized windows.
+    let size = if touch { [412.0, 915.0] } else { config.window_size.unwrap_or([1180.0, 760.0]) };
+    let min_size = if touch { [320.0, 320.0] } else { [760.0, 480.0] };
     let options = RunnerOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Plexdio")
@@ -74,9 +78,9 @@ fn main() {
             // the icon. Windows ignores it.
             .with_app_id(if cfg!(target_os = "linux") { "plexdio" } else { "Plexdio" })
             // The app draws its own themed title bar (ui/titlebar.rs).
-            .with_decorations(false)
+            .with_decorations(touch)
             .with_inner_size(size)
-            .with_min_inner_size([760.0, 480.0])
+            .with_min_inner_size(min_size)
             .with_icon(load_icon())
             .with_drag_and_drop(false),
         background: theme::BG,

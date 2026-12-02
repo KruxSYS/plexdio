@@ -141,6 +141,7 @@ fn button_rect(ui: &mut egui::Ui, text: &str, size: f32, strong: bool, min: egui
         rt = rt.strong();
     }
     let galley = egui::WidgetText::from(rt).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Button);
+    let min = egui::vec2(min.x, super::layout::target(ui, min.y));
     let want = (galley.size() + egui::vec2(28.0, 12.0)).max(min);
     let (_, resp) = ui.allocate_exact_size(want, egui::Sense::click());
     (resp, galley)
@@ -173,7 +174,11 @@ pub fn secondary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// On/off switch: square track, square knob. Marks the response changed when flipped.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(38.0, 22.0), egui::Sense::click());
+    // Touch: a 48 dp tall hit area around a slightly larger switch.
+    let touch = super::layout::is_touch(ui.ctx());
+    let size = if touch { egui::vec2(52.0, 48.0) } else { egui::vec2(38.0, 22.0) };
+    let (hit, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let rect = if touch { egui::Rect::from_center_size(hit.center(), egui::vec2(44.0, 26.0)) } else { hit };
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();

@@ -43,6 +43,8 @@ pub enum Icon {
     Trash,
     Up,
     Down,
+    /// Two grip lines (drag to reorder, touch layout).
+    Handle,
 }
 
 /// Paint `icon` into `rect` using `color`.
@@ -54,6 +56,11 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let stroke = Stroke::new((2.0 * u).max(1.2), color);
     let fill_poly = |pts: Vec<Pos2>| Shape::convex_polygon(pts, color, Stroke::NONE);
     match icon {
+        Icon::Handle => {
+            for y in [9.0, 15.0] {
+                p.line_segment([at(5.0, y), at(19.0, y)], stroke);
+            }
+        }
         Icon::Play => {
             p.add(fill_poly(vec![at(7.0, 4.5), at(19.5, 12.0), at(7.0, 19.5)]));
         }
@@ -270,8 +277,11 @@ fn arc(p: &egui::Painter, c: Pos2, r: f32, a0: f32, a1: f32, stroke: Stroke) {
 }
 
 /// A frameless clickable icon. `active` tints it with the accent colour.
+/// Icon button. In the touch layout the hit area grows to the 48 dp minimum around the icon.
 pub fn button(ui: &mut Ui, icon: Icon, size: f32, active: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let hit = super::layout::target(ui, size);
+    let (hit_rect, resp) = ui.allocate_exact_size(vec2(hit, hit), Sense::click());
+    let rect = Rect::from_center_size(hit_rect.center(), vec2(size, size));
     let color = if active {
         super::theme::ACCENT
     } else if resp.hovered() {
@@ -285,7 +295,9 @@ pub fn button(ui: &mut Ui, icon: Icon, size: f32, active: bool) -> Response {
 
 /// Round accent-filled button (the big play/pause control).
 pub fn round_button(ui: &mut Ui, icon: Icon, size: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let hit = super::layout::target(ui, size);
+    let (hit_rect, resp) = ui.allocate_exact_size(vec2(hit, hit), Sense::click());
+    let rect = Rect::from_center_size(hit_rect.center(), vec2(size, size));
     let bg = if resp.hovered() { super::theme::ACCENT_HOVER } else { super::theme::ACCENT };
     let r = if resp.is_pointer_button_down_on() { size * 0.47 } else { size * 0.5 };
     ui.painter().circle_filled(rect.center(), r, bg);

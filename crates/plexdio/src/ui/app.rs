@@ -37,6 +37,8 @@ use super::theme;
 
 mod now_playing;
 mod ride;
+mod touch;
+pub use touch::platform_back;
 mod updates;
 
 pub const TOKEN_NAME: &str = "plex-token";
@@ -52,6 +54,8 @@ pub struct LaunchOptions {
     pub no_browser: bool,
     /// Update server base URL instead of https://plexdio.kruxsys.com (test and staging servers).
     pub update_url: Option<String>,
+    /// Desktop or touch shell (`--touch`, `PLEXDIO_TOUCH=1`; always touch on Android).
+    pub layout: super::layout::LayoutMode,
 }
 
 impl LaunchOptions {
@@ -60,7 +64,14 @@ impl LaunchOptions {
             plex_tv_url: std::env::var("PLEXDIO_PLEX_TV_URL").ok().filter(|s| !s.is_empty()),
             no_browser: std::env::var_os("PLEXDIO_NO_BROWSER").is_some(),
             update_url: std::env::var("PLEXDIO_UPDATE_URL").ok().filter(|s| !s.is_empty()),
+            layout: super::layout::LayoutMode::Desktop,
         };
+        let args: Vec<String> = args.into_iter().collect();
+        o.layout = super::layout::LayoutMode::select(
+            cfg!(target_os = "android"),
+            &args,
+            std::env::var("PLEXDIO_TOUCH").ok().as_deref(),
+        );
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -418,6 +429,8 @@ pub struct PlexdioApp {
     output_devices_at: Option<std::time::Instant>,
     /// Update checks and the update banner.
     updates: updates::UpdateState,
+    /// Touch shell state (sheets, menus, edit mode); unused in the desktop layout.
+    touch: touch::TouchState,
 }
 
 impl PlexdioApp {
@@ -427,6 +440,9 @@ impl PlexdioApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.set_zoom_factor(config.zoom);
         theme::apply(ctx);
+        if opts.layout == super::layout::LayoutMode::Touch {
+            super::layout::apply_touch_style(ctx);
+        }
         let http = Http::new(ClientInfo::new(config.client_id.clone()));
         let tv = PlexTv::new(http.clone(), opts.plex_tv_url.as_deref());
         let mut updates = updates::UpdateState::new(opts.update_url.clone());
@@ -544,6 +560,7 @@ impl PlexdioApp {
             output_devices_at: Some(std::time::Instant::now() - std::time::Duration::from_secs(60)),
             last_window_size: None,
             updates,
+            touch: touch::TouchState::default(),
         };
         app.after_update_check();
         app.token = app.store.get();
@@ -941,6 +958,9 @@ impl PlexdioApp {
     }
 
     fn toggle_mini(&mut self) {
+        if self.is_touch() {
+            return;
+        }
         self.mini = !self.mini;
         self.mini_geometry = true;
     }
@@ -1510,6 +1530,8 @@ impl PlexdioApp {
         }
         if r != self.route {
             self.selection.clear();
+            self.touch.view = super::views::common::TouchView::default();
+            self.touch.sheet = false;
             let prev = std::mem::replace(&mut self.route, r);
             // Switching library tabs replaces instead of stacking.
             if !matches!((&prev, &self.route), (Route::Library(_), Route::Library(_))) {
@@ -1523,6 +1545,7 @@ impl PlexdioApp {
 
     pub fn back(&mut self) {
         self.selection.clear();
+        self.touch.view = super::views::common::TouchView::default();
         self.np.fullscreen = false;
         if let Some(r) = self.history.pop() {
             self.route = r;
@@ -2678,8 +2701,17 @@ impl PlexdioApp {
         }
         let mut out = Out::Keep;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(20)).corner_radius(theme::RADIUS);
-        let modal = egui::Modal::new(egui::Id::unique("dialog")).frame(frame).show(ctx, |ui| {
-            ui.set_width(380.0);
+        let touch = self.is_touch();
+        let mut modal = egui::Modal::new(egui::Id::unique("dialog")).frame(frame);
+        let mut width = 380.0;
+        if touch {
+            // A full-width bottom sheet, above the system bar and the on-screen keyboard.
+            let ins = super::layout::insets(ctx);
+            width = (ctx.content_rect().width() - ins.left - ins.right - 64.0).clamp(200.0, 560.0);
+            modal = modal.area(egui::Modal::default_area(egui::Id::unique("dialog")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -ins.bottom - 8.0)));
+        }
+        let modal = modal.show(ctx, |ui| {
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 10.0;
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             match &mut dialog {
@@ -3026,6 +3058,12 @@ impl PlexdioApp {
             });
         });
 
+        self.apply_bar_cmds(ui, &st, track.id, cmds);
+    }
+
+    /// Carry out player-bar commands (desktop bar, touch mini bar and Now Playing sheet): to the
+    /// cast session when casting, else to the engine; panels, navigation and rating here.
+    fn apply_bar_cmds(&mut self, ui: &mut egui::Ui, st: &PlaybackStatus, track_id: Id, cmds: Vec<BarCmd>) {
         let mut save = false;
         let mut rate = None;
         let mut go = None;
@@ -3109,7 +3147,7 @@ impl PlexdioApp {
             }
         }
         if let Some(r) = rate {
-            self.rate_track(track.id, r);
+            self.rate_track(track_id, r);
         }
         if let Some(r) = go {
             if r == Route::NowPlaying && self.route == Route::NowPlaying {
@@ -3128,7 +3166,7 @@ impl PlexdioApp {
         if st.state == PlayState::Playing {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
-    }
+        }
 
     /// Load the lyrics of the playing track when it changed: from the cache, else from the server.
     fn ensure_lyrics(&mut self) {
@@ -3327,9 +3365,14 @@ impl PlexdioApp {
         let mut rows: Vec<(egui::Rect, usize)> = Vec::new();
         let mut drag_started = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Touch: taller rows and remove buttons, and no row dragging (dragging scrolls).
+            let touch = self.is_touch();
+            let (row_h, del_size, sense) =
+                if touch { (56.0, 48.0, egui::Sense::click()) } else { (44.0, 24.0, egui::Sense::click_and_drag()) };
+            let dy = (row_h - 44.0) / 2.0;
             for (ord, entry) in st.queue.iter().enumerate() {
                 let width = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, row_h), sense);
                 rows.push((rect, ord));
                 let dragging_over = self.queue_drag.is_some_and(|from| from != ord)
                     && ui.ctx().pointer_latest_pos().is_some_and(|p| rect.contains(p));
@@ -3345,18 +3388,18 @@ impl PlexdioApp {
                 let text_left = rect.left() + 12.0;
                 let clip = egui::Rect::from_min_max(
                     egui::pos2(text_left, rect.top()),
-                    egui::pos2(rect.right() - 34.0, rect.bottom()),
+                    egui::pos2(rect.right() - 10.0 - del_size, rect.bottom()),
                 );
                 let p = ui.painter().with_clip_rect(clip);
                 p.text(
-                    egui::pos2(text_left, rect.top() + 7.0),
+                    egui::pos2(text_left, rect.top() + 7.0 + dy),
                     egui::Align2::LEFT_TOP,
                     &entry.info.title,
                     egui::FontId::proportional(13.5),
                     if entry.current { theme::ACCENT } else { theme::TEXT },
                 );
                 p.text(
-                    egui::pos2(text_left, rect.top() + 25.0),
+                    egui::pos2(text_left, rect.top() + 25.0 + dy),
                     egui::Align2::LEFT_TOP,
                     &entry.info.artist,
                     egui::FontId::proportional(11.0),
@@ -3364,11 +3407,11 @@ impl PlexdioApp {
                 );
                 if !entry.current && self.queue_drag.is_none() {
                     let del_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.right() - 16.0, rect.center().y),
-                        egui::vec2(24.0, 24.0),
+                        egui::pos2(rect.right() - 4.0 - del_size / 2.0, rect.center().y),
+                        egui::vec2(del_size, del_size),
                     );
                     let del = ui.interact(del_rect, ui.scope_id().with(("qdel", ord)), egui::Sense::click());
-                    icons::paint(ui.painter(), del_rect.shrink(7.0), Icon::Close, if del.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(del_rect.center(), egui::vec2(10.0, 10.0)), Icon::Close, if del.hovered() { theme::TEXT } else { theme::TEXT_DIM });
                     if del.clicked() {
                         cmds.push(QueueCmd::Remove(ord));
                     }
@@ -3436,13 +3479,14 @@ impl PlexdioApp {
         }
         self.update_banner(ui);
         if self.route == Route::Settings {
-            if !self.history.is_empty() && super::views::common::page_header(ui, "", true) {
+            if !self.history.is_empty() && !self.is_touch() && super::views::common::page_header(ui, "", true) {
                 self.back();
             }
             self.settings_view(ui);
             return;
         }
         if !self.history.is_empty()
+            && !self.is_touch()
             && matches!(self.route, Route::Artist(_) | Route::Album(_) | Route::Playlist(_) | Route::Genre(_) | Route::Mix(_) | Route::Radio)
             && icons::button(ui, Icon::Back, 26.0, false).on_hover_text("Back").clicked()
         {
@@ -3493,6 +3537,7 @@ impl PlexdioApp {
                 selection: &mut self.selection,
                 offline: &self.offline_dl,
                 cached: &self.audio_cached,
+                touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
             };
             use super::views::{detail, library, search};
             match &route {
@@ -3520,6 +3565,7 @@ impl PlexdioApp {
             }
             let bottom = ui.clip_rect().center_bottom();
             super::views::common::selection_bar(ui, &mut vc, bottom);
+            super::views::common::action_sheet(ui, &mut vc);
         }
         if prefs_changed {
             self.save_config();
@@ -3792,11 +3838,13 @@ impl PlexdioApp {
                 self.set_zoom(z, &ctx);
             }
         });
-        setting_row(ui, "Mini-player", Some("A small always-on-top window (Ctrl+M)"), |ui| {
-            if theme::secondary_button(ui, if self.mini { "Leave" } else { "Open" }).clicked() {
-                self.toggle_mini();
-            }
-        });
+        if crate::platform::caps().mini_player && !self.is_touch() {
+            setting_row(ui, "Mini-player", Some("A small always-on-top window (Ctrl+M)"), |ui| {
+                if theme::secondary_button(ui, if self.mini { "Leave" } else { "Open" }).clicked() {
+                    self.toggle_mini();
+                }
+            });
+        }
         let caps = crate::platform::caps();
         // The tray rows only exist where there is a tray (Windows); elsewhere closing quits.
         if caps.tray {
@@ -3849,6 +3897,7 @@ impl PlexdioApp {
         setting_row(ui, "Application ID", Some(id_desc), |ui| {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut id_text)
+                    .min_size(egui::vec2(0.0, super::layout::target(ui, 0.0)))
                     .hint_text("Paste your ID")
                     .char_limit(20)
                     .desired_width(190.0),
@@ -4238,7 +4287,7 @@ fn run_playlist_op(pms: &PmsClient, db_path: &std::path::Path, op: PlaylistOp) -
 
 /// Single-line name field that takes the focus when the dialog opens.
 fn name_field(ui: &mut egui::Ui, text: &mut String, hint: &str) {
-    let resp = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+    let resp = ui.add(egui::TextEdit::singleline(text).min_size(egui::vec2(0.0, super::layout::target(ui, 0.0))).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
     if ui.memory(|m| m.focused().is_none()) {
         resp.request_focus();
     }
@@ -4388,6 +4437,10 @@ impl UiApp for PlexdioApp {
         if ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1)) {
             self.back();
         }
+        if self.is_touch() {
+            self.touch_ui(ui);
+            return;
+        }
         // The mini-player has no title bar: it is dragged by its background and has its own
         // close button.
         let fullscreen = self.np.fullscreen && self.route == Route::NowPlaying && self.screen == Screen::Main && !self.mini;
@@ -4529,7 +4582,7 @@ impl UiApp for PlexdioApp {
                 cmds.push(WindowCmd::Size(w as u32, h as u32));
                 self.min_size_zoom = self.config.zoom;
             }
-        } else if !self.mini && (self.min_size_zoom - self.config.zoom).abs() > 0.001 {
+        } else if !self.mini && !self.is_touch() && (self.min_size_zoom - self.config.zoom).abs() > 0.001 {
             // Bigger text needs a bigger window to lay out like at 100 %.
             cmds.push(WindowCmd::MinSize(min_w(self.config.zoom), min_h(self.config.zoom)));
             self.min_size_zoom = self.config.zoom;

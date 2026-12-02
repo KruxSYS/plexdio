@@ -9,6 +9,8 @@ use egui::{Align, Layout, RichText};
 pub fn centered(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
         let avail = ui.available_size();
+        // Narrow (phone) windows: the column fits the width with a margin.
+        let width = width.min(avail.x - 32.0).max(200.0);
         let top = (avail.y * 0.18).max(20.0);
         ui.add_space(top);
         ui.horizontal(|ui| {
@@ -55,7 +57,8 @@ impl PlexdioApp {
             brand::credit(ui, 14.0);
             ui.add_space(24.0);
             let card = theme::card().show(ui, |ui| {
-                ui.set_width(400.0);
+                let w = if crate::ui::layout::is_touch(ui.ctx()) { (ui.available_width() - 40.0).min(400.0) } else { 400.0 };
+                ui.set_width(w);
                 ui.vertical_centered(|ui| {
                     if waiting {
                         ui.label(RichText::new("Approve the sign-in in your browser").size(17.0).strong());

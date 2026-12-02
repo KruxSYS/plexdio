@@ -352,6 +352,7 @@ fn tab_button(ui: &mut egui::Ui, current: LibTab, tab: LibTab, label: &str) -> b
 fn filter_box(ui: &mut egui::Ui, filter: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(filter)
+            .min_size(egui::vec2(0.0, crate::ui::layout::target(ui, 0.0)))
             .hint_text(hint.to_string())
             .desired_width(220.0)
             .margin(egui::Margin::symmetric(10, 6)),
@@ -491,6 +492,18 @@ fn jump_bar(ui: &mut egui::Ui, rect: egui::Rect, index: &[(char, usize)]) -> Opt
     out
 }
 
+/// A row of controls: one line on the desktop, wrapping onto more lines in the touch layout.
+fn hrow<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if crate::ui::layout::is_touch(ui.ctx()) {
+        ui.horizontal_wrapped(add)
+    } else {
+        ui.horizontal(add)
+    }
+}
+
+/// Width of the touch scrub strip on the right of long lists.
+const TOUCH_JUMP_W: f32 = crate::ui::layout::MIN_TARGET;
+
 /// Split the remaining area into the list and (when `show`) a jump bar on its right; runs
 /// `list` in the left part and returns the jump bar's pick.
 fn with_jump_bar(ui: &mut egui::Ui, show: bool, index: &[(char, usize)], list: impl FnOnce(&mut egui::Ui)) -> Option<usize> {
@@ -499,16 +512,51 @@ fn with_jump_bar(ui: &mut egui::Ui, show: bool, index: &[(char, usize)], list: i
         list(ui);
         return None;
     }
-    let list_rect = egui::Rect::from_min_max(avail.min, egui::pos2(avail.right() - JUMP_W - 4.0, avail.bottom()));
-    let bar_rect = egui::Rect::from_min_max(egui::pos2(avail.right() - JUMP_W, avail.top()), avail.max);
+    let touch = crate::ui::layout::is_touch(ui.ctx());
+    let w = if touch { TOUCH_JUMP_W } else { JUMP_W };
+    let list_rect = egui::Rect::from_min_max(avail.min, egui::pos2(avail.right() - w - 4.0, avail.bottom()));
+    let bar_rect = egui::Rect::from_min_max(egui::pos2(avail.right() - w, avail.top()), avail.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), list);
-    jump_bar(ui, bar_rect, index)
+    if touch {
+        touch_jump_bar(ui, bar_rect, index)
+    } else {
+        jump_bar(ui, bar_rect, index)
+    }
+}
+
+/// Touch version of the A–Z bar: one finger-wide strip. Touching or dragging along it jumps to
+/// the letter under the finger, shown big in a bubble beside it.
+fn touch_jump_bar(ui: &mut egui::Ui, rect: egui::Rect, index: &[(char, usize)]) -> Option<usize> {
+    let letters: Vec<char> = std::iter::once('#').chain('A'..='Z').collect();
+    let step = rect.height() / letters.len() as f32;
+    let size = (step * 0.62).clamp(8.0, 12.0);
+    let resp = ui.interact(rect, ui.scope_id().with("touch-jump"), egui::Sense::click_and_drag());
+    let active = resp.is_pointer_button_down_on() || resp.dragged();
+    let under = resp.interact_pointer_pos().filter(|_| active).map(|p| (((p.y - rect.top()) / step).floor().max(0.0) as usize).min(letters.len() - 1));
+    for (n, l) in letters.iter().enumerate() {
+        let c = egui::pos2(rect.center().x, rect.top() + (n as f32 + 0.5) * step);
+        let has = index.iter().any(|(x, _)| x == l);
+        let color = if under == Some(n) { theme::ACCENT } else if has { theme::TEXT_DIM } else { theme::TEXT_DIM.linear_multiply(0.35) };
+        ui.painter().text(c, egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(size), color);
+    }
+    let n = under?;
+    // The nearest letter at or after the finger that has entries (else the last one before it).
+    let target = letters[n..].iter().find_map(|l| index.iter().find(|(c, _)| c == l)).or_else(|| index.last()).map(|(c, i)| (*c, *i))?;
+    let bubble = egui::Rect::from_center_size(egui::pos2(rect.left() - 44.0, rect.top() + (n as f32 + 0.5) * step), egui::vec2(56.0, 56.0));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("jump-bubble")));
+    painter.rect(bubble, theme::RADIUS, theme::ACCENT_DIM, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.text(bubble.center(), egui::Align2::CENTER_CENTER, target.0, egui::FontId::proportional(28.0), theme::ACCENT);
+    Some(target.1)
 }
 
 pub fn library_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut BrowseState, tab: LibTab, ver: u64) {
-    ui.horizontal(|ui| {
-        ui.heading("Library");
-        ui.add_space(16.0);
+    let touch = ctx.is_touch();
+    hrow(ui, |ui| {
+        // Touch: the top bar already says "Library".
+        if !touch {
+            ui.heading("Library");
+            ui.add_space(16.0);
+        }
         for (t, label) in [(LibTab::Artists, "Artists"), (LibTab::Albums, "Albums"), (LibTab::Tracks, "Tracks"), (LibTab::Genres, "Genres")] {
             if tab_button(ui, tab, t, label) && t != tab {
                 ctx.actions.push(UiAction::Navigate(Route::Library(t)));
@@ -521,7 +569,7 @@ pub fn library_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut BrowseStat
     match tab {
         LibTab::Albums => {
             let mut changed = false;
-            ui.horizontal(|ui| {
+            hrow(ui, |ui| {
                 filter_box(ui, &mut state.filter, "Filter albums");
                 ui.add_space(8.0);
                 let p = &mut state.prefs;
@@ -574,7 +622,7 @@ pub fn library_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut BrowseStat
         }
         LibTab::Artists => {
             let mut changed = false;
-            ui.horizontal(|ui| {
+            hrow(ui, |ui| {
                 filter_box(ui, &mut state.filter, "Filter artists");
                 ui.add_space(8.0);
                 let p = &mut state.prefs;
@@ -620,7 +668,7 @@ pub fn library_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut BrowseStat
         }
         LibTab::Tracks => {
             let mut changed = false;
-            ui.horizontal(|ui| {
+            hrow(ui, |ui| {
                 filter_box(ui, &mut state.filter, "Filter tracks");
                 ui.add_space(8.0);
                 let p = &mut state.prefs;
