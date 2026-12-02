@@ -1,18 +1,48 @@
 // Download page: the latest release from the update manifests (/api/v1/version, the same answer the app gets),
-// all releases from /api/v1/releases. Shows a clear empty state while nothing is published.
+// all releases from /api/v1/releases. Shows a clear empty state while nothing is published. One card per package:
+// Windows installer and portable zip, the Linux tarball and the Android APK (older versions have only Windows).
 "use strict";
 
 (() => {
   const { el, formatBytes, formatDate, getJson, copyButton, compareVersions } = Plexdio;
 
+  const ARCHES = ["x64-setup", "x64", "linux-x64", "android"];
   const PACKAGES = {
     "x64-setup": {
-      title: "Installer",
+      title: "Windows installer",
+      short: "Windows installer",
+      target: "Windows 10/11 x64",
       points: ["Start menu shortcut and uninstaller", "Installs for your user, no admin rights", "Updates itself silently"],
+      shell: "PowerShell",
+      verify: (name, sha) => `(Get-FileHash .\\${name} -Algorithm SHA256).Hash.ToLower() -eq "${sha}"`,
+      ok: "Prints True when the file matches. Plexdio checks its updates the same way before installing them.",
     },
     "x64": {
-      title: "Portable zip",
+      title: "Windows portable zip",
+      short: "Windows zip",
+      target: "Windows 10/11 x64",
       points: ["Runs from any folder, nothing installed", "Settings and cache in Data\\ next to the exe", "Updates by replacing its exe"],
+      shell: "PowerShell",
+      verify: (name, sha) => `(Get-FileHash .\\${name} -Algorithm SHA256).Hash.ToLower() -eq "${sha}"`,
+      ok: "Prints True when the file matches. Plexdio checks its updates the same way before installing them.",
+    },
+    "linux-x64": {
+      title: "Linux tarball",
+      short: "Linux",
+      target: "Linux x86_64, glibc 2.30+",
+      points: ["X11 and Wayland, audio through ALSA (PipeWire and PulseAudio too)", "install.sh adds it to your app menu (~/.local)", "No self-update: download the new tarball"],
+      shell: "terminal",
+      verify: (name, sha) => `echo "${sha}  ${name}" | sha256sum -c -`,
+      ok: "Prints OK when the file matches. Then: tar xzf the file and run ./install.sh in the folder.",
+    },
+    "android": {
+      title: "Android APK",
+      short: "Android",
+      target: "Android 8.0+, arm64 or x86_64",
+      points: ["Touch layout, lock-screen and headset controls", "Keeps playing with the screen off", "Install it again to update (same signing key)"],
+      shell: "terminal",
+      verify: (name, sha) => `echo "${sha}  ${name}" | sha256sum -c -`,
+      ok: "Prints OK when the file matches. Allow installs from your browser or file manager when Android asks.",
     },
   };
 
@@ -23,24 +53,23 @@
   function packageCard(info) {
     const pkg = PACKAGES[info.arch];
     const name = fileName(info);
-    const verify = `(Get-FileHash .\\${name} -Algorithm SHA256).Hash.ToLower() -eq "${info.sha256}"`;
     return el("article", { class: "card release-card" },
       el("div", {},
-        el("h3", {}, pkg.title, info.arch === "x64-setup" ? el("span", { class: "badge", text: "Recommended" }) : null),
+        el("h3", {}, pkg.title, info.arch === "x64-setup" ? el("span", { class: "badge", text: "Recommended for Windows" }) : null),
         el("ul", { class: "checklist" }, pkg.points.map((p) => el("li", { text: p }))),
         el("dl", { class: "facts" },
           el("dt", { text: "File" }), el("dd", {}, el("code", { text: name })),
-          el("dt", { text: "Size" }), el("dd", { text: formatBytes(info.size) + " · Windows 10/11 x64" }),
+          el("dt", { text: "Size" }), el("dd", { text: formatBytes(info.size) + " · " + pkg.target }),
           el("dt", { text: "SHA-256" }), el("dd", {}, el("div", { class: "hash" }, el("code", { text: info.sha256 }), copyButton(info.sha256))),
         ),
         el("details", {},
-          el("summary", { text: "Verify the download (PowerShell)" }),
-          el("pre", {}, el("code", { text: verify })),
-          el("p", { class: "small muted", text: "Prints True when the file matches. Plexdio checks its updates the same way before installing them." }),
+          el("summary", { text: "Verify the download (" + pkg.shell + ")" }),
+          el("pre", {}, el("code", { text: pkg.verify(name, info.sha256) })),
+          el("p", { class: "small muted", text: pkg.ok }),
         ),
       ),
       el("div", { class: "actions-row" },
-        el("a", { class: "btn " + (info.arch === "x64-setup" ? "btn-primary" : "btn-secondary"), href: info.download_url, download: "" }, "Download " + pkg.title.toLowerCase()),
+        el("a", { class: "btn " + (info.arch === "x64-setup" ? "btn-primary" : "btn-secondary"), href: info.download_url, download: "" }, "Download " + pkg.short),
       ),
     );
   }
@@ -48,7 +77,7 @@
   function emptyState() {
     return el("div", { class: "empty" },
       el("h2", { text: "No release published yet" }),
-      el("p", { text: "Plexdio is in development and no version has been published on this site yet. This page shows the installer and the portable zip as soon as the first release is out." }),
+      el("p", { text: "Plexdio is in development and no version has been published on this site yet. This page shows the downloads as soon as the first release is out." }),
       el("p", {}, "Meanwhile, see the ", el("a", { href: "/changelog", text: "changelog" }), " or the ",
         el("a", { href: "https://kruxsys.com/projects/plexdio/", text: "project page" }), "."),
     );
@@ -62,24 +91,21 @@
     const host = document.getElementById("latest");
     try {
       // Stable first; a beta-only history shows the beta.
+      const fetchAll = (ch) => Promise.all(ARCHES.map((a) => getJson("/api/v1/version?channel=" + ch + "&arch=" + a)));
       let channel = "stable";
-      let [setup, zip] = await Promise.all([
-        getJson("/api/v1/version?channel=stable&arch=x64-setup"),
-        getJson("/api/v1/version?channel=stable&arch=x64"),
-      ]);
-      if (!setup && !zip) {
+      let found = await fetchAll(channel);
+      if (!found.some(Boolean)) {
         channel = "beta";
-        [setup, zip] = await Promise.all([
-          getJson("/api/v1/version?channel=beta&arch=x64-setup"),
-          getJson("/api/v1/version?channel=beta&arch=x64"),
-        ]);
+        found = await fetchAll(channel);
       }
-      const infos = [setup, zip].filter(Boolean);
+      let infos = found.filter(Boolean);
       if (infos.length === 0) {
         host.replaceChildren(emptyState());
         return;
       }
       const head = infos.reduce((a, b) => (compareVersions(a.version, b.version) >= 0 ? a : b));
+      // Only the newest version's packages (a platform without a build in it is not offered from an older one here).
+      infos = infos.filter((i) => i.version === head.version);
       const badge = el("span", { class: "badge " + (head.channel === "beta" ? "badge-beta" : "badge-stable"), text: head.channel || channel });
       host.replaceChildren(
         el("div", { class: "release-head" },
@@ -111,13 +137,14 @@
       }
       const versions = [...byVersion.keys()].sort((a, b) => compareVersions(b, a));
       const rows = versions.map((v) => {
-        const files = byVersion.get(v).sort((a, b) => (a.arch < b.arch ? 1 : -1));
+        const rank = (a) => { const i = ARCHES.indexOf(a); return i < 0 ? 99 : i; };
+        const files = byVersion.get(v).sort((a, b) => rank(a.arch) - rank(b.arch));
         const first = files[0];
         return el("tr", {},
           el("td", {}, el("a", { href: "/changelog#v" + v, text: v })),
           el("td", {}, el("span", { class: "badge " + (first.channel === "beta" ? "badge-beta" : "badge-stable"), text: first.channel })),
           el("td", {}, el("time", { datetime: first.released_at, text: formatDate(first.released_at) })),
-          el("td", {}, files.flatMap((f, i) => [i ? " · " : "", el("a", { href: f.download_url, download: "", text: PACKAGES[f.arch] ? PACKAGES[f.arch].title : f.arch }), " ", el("span", { class: "small muted", text: "(" + formatBytes(f.size) + ")" })])),
+          el("td", {}, files.flatMap((f, i) => [i ? " · " : "", el("a", { href: f.download_url, download: "", text: PACKAGES[f.arch] ? PACKAGES[f.arch].short : f.arch }), " ", el("span", { class: "small muted", text: "(" + formatBytes(f.size) + ")" })])),
           el("td", {}, el("a", { href: "/downloads/" + encodeURIComponent(v) + "/SHA256SUMS", text: "SHA256SUMS" })),
         );
       });

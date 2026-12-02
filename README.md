@@ -350,9 +350,12 @@ your data.
 ## Android
 
 `Plexdio-<ver>-android.apk` targets Android 8.0 (API 26) and later and contains `arm64-v8a` and
-`x86_64` (emulator) libraries. The APK currently in `dist/` is signed with a local **Android debug
-key** (the build falls back to it when `PLEXDIO_KEYSTORE` is unset); see [Build](#build) for the
-release-key variables. An APK signed with a different key cannot update one already installed.
+`x86_64` (emulator) libraries. Release APKs (0.2.0 on) are signed with Plexdio's release key, whose
+certificate SHA-256 is
+`29:FB:B4:F5:BB:4F:09:26:C9:C2:CE:13:67:EF:EF:23:7E:38:07:5D:51:67:B5:18:F4:E5:A6:E2:66:E0:CD:51`
+(`apksigner verify --print-certs Plexdio-<ver>-android.apk`). An APK signed with a different key
+cannot update one already installed. `versionCode` comes from the version (`1.2.3` → `10203`, so
+0.2.0 is 200) and rises with every release. See [Releasing](#releasing) for where the key lives.
 
 - **Install:** allow installation from unknown sources (or use `adb install`) and open the APK. It is
   not on Google Play or F-Droid yet.
@@ -454,12 +457,13 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Real audio output | ❌ no audio device in Wine or the VM (null sink path); Linux checked through ALSA file captures; Android emulator audio not listened to |
 | Real Discord client, Windows live-resize, title bar drag/snap on Windows | ❌ not checked on a real Windows desktop yet |
 | Real Plex account, real server, Plex Pass sonic data | ❌ not available in this environment |
-| plexdio.kruxsys.com itself (DNS, TLS, proxy), updates from the live site | ❌ not live yet: the service awaits the operator's Apply, and 0.1.0 is published into the live volume after that (`./build.sh publish`) |
+| plexdio.kruxsys.com itself (DNS, TLS, proxy), updates from the live site | ⚠️ 0.1.0 (Windows) is in the live volume; 0.2.0 with the Linux and Android downloads is checked on staging and goes into the live volume (`./build.sh publish`) once the operator applies the site update. DNS/TLS/proxy not checked from here |
 
 **Not verified on this build:**
 
-- plexdio.kruxsys.com itself (DNS, TLS, the reverse proxy) and updates fetched from the live site: the
-  service awaits the operator's Apply.
+- plexdio.kruxsys.com itself (DNS, TLS, the reverse proxy) and updates fetched from the live site.
+- Updating an installed 0.1.0 to 0.2.0 on Windows from the real site (the update path itself was
+  tested on the VM with `mockplex --releases`).
 - A real Plex account, server or plex.tv, and real audio output.
 - The SmartScreen prompt: the VM copies were not downloaded from the internet, so Windows never flagged them.
 - The beta channel fetched from the app: only the server side (`?channel=beta` manifests) was checked.
@@ -501,7 +505,9 @@ newest glibc symbol version the binary needs (the README quotes it); the tarball
 
 `./build.sh android` runs `cargo ndk` for `arm64-v8a` and `x86_64`, bundles `libc++_shared.so`,
 and lets Gradle (`android/`, AGP 8.13, Java only — no Kotlin or AndroidX) assemble the signed
-release APK. Signing keys come from the environment; without them the build uses a local debug key:
+release APK. The signing settings come from `PLEXDIO_SIGNING_ENV` (default
+`../secrets/android-signing.env`, see [Releasing](#releasing)) or, without that file, from the
+environment; with neither, the build uses a local debug key and names the APK `…-android-debug.apk`:
 
 ```sh
 export PLEXDIO_KEYSTORE=/path/to/plexdio-release.jks
@@ -548,12 +554,22 @@ names and the manifests all take it from there.
    It refuses a version that is already in `releases/`, a version without a CHANGELOG section, and
    publishing a version the volume already has. A published version is never replaced: bump instead.
 
-   The Linux and Android packages are built separately (`./build.sh linux`, `android`) and land in
-   `dist/`, but the release step does not yet copy them into `releases/`, the volume or the update
-   manifests, and the download page still lists only the Windows packages. Adding the tarball and APK
-   (with their SHA-256 sums and a per-platform manifest/download page) is the documented follow-up.
-   The APK signing key is not in the repository: `PLEXDIO_KEYSTORE` points at it and it must be kept
-   and backed up, because Android only accepts updates signed with the same key.
+   It also builds `Plexdio-<ver>-linux-x64.tar.gz` (as `./build.sh linux`) and the release-signed
+   `Plexdio-<ver>-android.apk` (as `./build.sh android`), and stages all four packages with their
+   SHA-256 sums; `--no-android` leaves the APK out. The packages are `arch` values in the manifests:
+   `x64-setup`, `x64`, `linux-x64` and `android`. Only the Windows ones update themselves; the other
+   two manifests exist so the download page asks `/api/v1/version` the same way for every package.
+
+   **Android release key.** It is not in the repository: `PLEXDIO_SIGNING_ENV` (default
+   `../secrets/android-signing.env`, i.e. `/work/projects/plexmusicplayer/secrets/`, mode 600) sets
+   `PLEXDIO_KEYSTORE` (`secrets/plexdio-release.jks`, RSA 4096, alias `plexdio`, valid to 2054),
+   `PLEXDIO_KEYSTORE_PASS`, `PLEXDIO_KEY_ALIAS` and `PLEXDIO_KEY_PASS`, exported for the Gradle step
+   only. `release` refuses to build without it and fails if the APK is signed by `CN=Android Debug`
+   or lacks a v2 signature. A plain `./build.sh android` without the file signs with the debug key
+   and names the APK `…-android-debug.apk` (never published). The key was generated by the pipeline
+   on 2026-12-02. **Back up `secrets/plexdio-release.jks` and `secrets/android-signing.env` to offline
+   storage: they are in neither git nor the volume backup, and without them Android users can never
+   update in place again.**
 3. Website changes (pages, nginx) go live with `propose_service_update`; the operator applies it.
    Release files don't need a deploy: `./build.sh publish [--volume NAME]` copies a staged version into
    the volume, and the site serves it at once (manifests are `no-cache`). Staging uses
@@ -575,7 +591,7 @@ secret: Screvia's routes and formats are served from static files.
 |---|---|
 | `/`, `/download`, `/changelog`, `/docs`, `/privacy` | the site (`site/pages/*` in `_layout.html`, rendered at image build; `site/static/` assets; screenshots are WebP copies of `docs/*.png`, `site/tools/make-images.sh`) |
 | `/healthz` | `200 ok` from the image alone (the health path in `service.json`) |
-| `/api/v1/version?channel=stable\|beta&arch=x64\|x64-setup` | `updates/<channel>/<arch>.json` from the volume, 404 JSON when nothing is published; other values never reach a path |
+| `/api/v1/version?channel=stable\|beta&arch=x64\|x64-setup\|linux-x64\|android` | `updates/<channel>/<arch>.json` from the volume, 404 JSON when nothing is published; other values never reach a path |
 | `/api/v1/releases` | `api/releases.json` (every package with `notes_html`), `[]` when empty |
 | `/downloads/<ver>/<file>` | release files with exact types, `Content-Length`, `attachment`, immutable caching |
 
@@ -586,7 +602,7 @@ published yet* while the volume is empty.
 `MANIFEST_CACHE_CONTROL` (default `no-cache`) and `DOWNLOAD_MAX_AGE` (default one year).
 
 **Data:** only the named volume `plexdio-releases` (`live-plexmusicplayer_plexdio-releases` on the
-live stack): `downloads/<ver>/` (setup, zip, `SHA256SUMS`, `NOTES.md`), `api/releases.json` and
+live stack): `downloads/<ver>/` (setup, zip, tarball and APK from 0.2.0, `SHA256SUMS`, `NOTES.md`), `api/releases.json` and
 `updates/<channel>/<arch>.json`. Redeploys keep it; only `docker compose down -v` deletes it. It can
 always be rebuilt from `releases/` with `./build.sh publish`, but back it up anyway:
 

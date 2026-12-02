@@ -4,7 +4,8 @@
 #   ./build.sh                 release exe -> dist/plexdio.exe (no installer, nothing published)
 #   ./build.sh test            run the test suite (host)
 #   ./build.sh linux           Linux x86_64 release -> dist/Plexdio-<ver>-linux-x64.tar.gz (+ .sha256)
-#   ./build.sh android         signed APK (arm64-v8a + x86_64) -> dist/Plexdio-<ver>-android.apk (+ .sha256)
+#   ./build.sh android         signed APK (arm64-v8a + x86_64) -> dist/Plexdio-<ver>-android.apk (+ .sha256);
+#                              without the release key: dist/Plexdio-<ver>-android-debug.apk (debug key, never published)
 #   ./build.sh all             dist + linux + android
 #   ./build.sh release [opts]  build and stage a release, then publish it (see below)
 #   ./build.sh publish [opts]  publish an already staged release into the website's releases volume
@@ -13,11 +14,13 @@
 #   1. cross-builds the release exe and checks its imports (system DLLs only, tools/allowed-imports.txt)
 #   2. Plexdio-<ver>-win-x64-portable.zip  (Plexdio/plexdio.exe + portable marker + README.txt + LICENSE.txt)
 #   3. Plexdio-<ver>-win-x64-setup.exe     (installer/plexdio.iss, Inno Setup 7 under Wine: $ISCC)
-#   4. SHA-256, sizes, NOTES.md and the update manifests in releases/ (a mirror of the volume; git-ignored)
-#   5. copies the two packages and SHA256SUMS to dist/
-#   6. publishes into the volume (as `publish`), unless --no-publish
+#   4. Plexdio-<ver>-linux-x64.tar.gz      (as `linux`)
+#   5. Plexdio-<ver>-android.apk           (as `android`, signed with the release key: required, see below)
+#   6. SHA-256, sizes, NOTES.md and the update manifests in releases/ (a mirror of the volume; git-ignored)
+#   7. copies the four packages and SHA256SUMS to dist/
+#   8. publishes into the volume (as `publish`), unless --no-publish
 #   options: --channel stable|beta (stable)  --released YYYY-MM-DD (the CHANGELOG date)
-#            --volume NAME  --no-publish  --releases-dir DIR (releases/)
+#            --volume NAME  --no-publish  --releases-dir DIR (releases/)  --no-android (Windows + Linux only)
 #
 # publish: copies releases/ into a Docker volume through a throwaway alpine container without network (the files
 #   travel as a tar stream, so a remote Docker daemon works too). Binaries first, then api/releases.json, then the
@@ -29,8 +32,11 @@
 # linux: cargo-zigbuild against glibc $LINUX_GLIBC (so the binary runs on older distros than the build host),
 #   then a tarball Plexdio-<ver>-linux-x64/ with plexdio, plexdio.desktop, plexdio.png, README.txt,
 #   LICENSE.txt and install.sh (per-user install into ~/.local). Needs zig + cargo-zigbuild and libasound2-dev.
-# android: see tools/setup-android.sh for the SDK/NDK/cargo-ndk it needs; signing in android/app/build.gradle
-#   (PLEXDIO_KEYSTORE, PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS, PLEXDIO_KEY_PASS, else the local debug key).
+# android: see tools/setup-android.sh for the SDK/NDK/cargo-ndk it needs. The release key's settings
+#   (PLEXDIO_KEYSTORE, PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS, PLEXDIO_KEY_PASS) come from $PLEXDIO_SIGNING_ENV
+#   (default ../secrets/android-signing.env, outside the repository) and are exported for the Gradle step only.
+#   Without that file `android` signs with the local debug key and names the APK ...-android-debug.apk; `release`
+#   refuses to build without it, and checks that the APK is not signed by "CN=Android Debug".
 set -euo pipefail
 cd "$(dirname "$0")"
 TARGET=x86_64-pc-windows-gnu
@@ -38,6 +44,7 @@ LINUX_GLIBC=2.31
 ALPINE="alpine:3.22@sha256:2e0b81d60597f449baa56dc25d355367869d2dca4cd57e866f1e2b52af3eb55f"
 DEFAULT_VOLUME=live-plexmusicplayer_plexdio-releases
 PY="python3 -I tools/release_manifest.py"
+SIGNING_ENV=${PLEXDIO_SIGNING_ENV:-../secrets/android-signing.env}
 
 build_exe() {
   cargo build --release --target "$TARGET" -p plexdio
@@ -83,7 +90,8 @@ build_linux() {
     echo "the binary needs glibc $glibc, newer than the $LINUX_GLIBC baseline" >&2; exit 1; }
   echo "shared libraries:"; objdump -p "$bin" | awk '/NEEDED/ {print "  " $2}'
   local stage; stage=$(mktemp -d "${TMPDIR:-/tmp}/plexdio-linux.XXXXXX")
-  trap 'rm -rf "$stage"' RETURN
+  # Clears itself, so it never fires again for a caller (release has its own).
+  trap 'rm -rf "$stage"; trap - RETURN' RETURN
   local dir="$stage/Plexdio-$ver-linux-x64"
   mkdir -p "$dir"
   install -m 0755 "$bin" "$dir/plexdio"
@@ -101,8 +109,18 @@ build_linux() {
   sha256_file "$tgz"
 }
 
-build_android() {
-  local ver; ver=$(version)
+build_android() { # [release] -> sets APK to the built file
+  local mode=${1:-dev} ver; ver=$(version)
+  local signed=0
+  if [ -f "$SIGNING_ENV" ]; then
+    signed=1
+  elif [ "$mode" = release ]; then
+    echo "the Android release key is missing: $SIGNING_ENV (PLEXDIO_SIGNING_ENV) must set PLEXDIO_KEYSTORE," >&2
+    echo "PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS and PLEXDIO_KEY_PASS; a release APK is never debug-signed" >&2
+    exit 1
+  else
+    echo "note: no $SIGNING_ENV, signing with the local debug key (a dev build, never published)" >&2
+  fi
   local sdk="${ANDROID_HOME:-}"
   [ -n "$sdk" ] && [ -d "$sdk/ndk" ] || { echo "no Android NDK under \$ANDROID_HOME ($sdk); run tools/setup-android.sh and export what it prints" >&2; exit 1; }
   command -v cargo-ndk >/dev/null || { echo "cargo-ndk is missing; run tools/setup-android.sh" >&2; exit 1; }
@@ -115,15 +133,33 @@ build_android() {
   cp "$syslib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
   cp "$syslib/x86_64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/x86_64/
   file android/app/src/main/jniLibs/*/libplexdio_android.so
-  (cd android && ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ./gradlew --no-daemon -q -PplexdioVersion="$ver" assembleRelease)
+  # The signing settings live only in this subshell's environment.
+  (
+    if [ "$signed" = 1 ]; then
+      set -a; . "$SIGNING_ENV"; set +a
+      [ -f "${PLEXDIO_KEYSTORE:-}" ] || { echo "PLEXDIO_KEYSTORE from $SIGNING_ENV is not a file" >&2; exit 1; }
+    else
+      unset PLEXDIO_KEYSTORE PLEXDIO_KEYSTORE_PASS PLEXDIO_KEY_ALIAS PLEXDIO_KEY_PASS
+    fi
+    cd android && ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ./gradlew --no-daemon -q -PplexdioVersion="$ver" assembleRelease
+  )
   local apk=android/app/build/outputs/apk/release/app-release.apk
   [ -f "$apk" ] || { echo "Gradle did not produce $apk" >&2; exit 1; }
   local bt; bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
-  "$bt/apksigner" verify --print-certs "$apk" | sed -n '1,3p'
+  local certs; certs=$("$bt/apksigner" verify -v --print-certs "$apk")
+  echo "$certs" | grep -E '^Verified using v[0-9]|^Signer #1 certificate (DN|SHA-256)'
+  if echo "$certs" | grep -q 'certificate DN: .*CN=Android Debug'; then
+    [ "$mode" != release ] && [ "$signed" = 0 ] || { echo "the APK is signed with the Android debug key" >&2; exit 1; }
+  fi
+  echo "$certs" | grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' || {
+    echo "the APK has no v2 signature" >&2; exit 1; }
+  local out="dist/Plexdio-$ver-android.apk"
+  [ "$signed" = 1 ] || out="dist/Plexdio-$ver-android-debug.apk"
   mkdir -p dist
-  cp "$apk" "dist/Plexdio-$ver-android.apk"
-  ls -l "dist/Plexdio-$ver-android.apk" | awk '{printf "size: %.2f MB\n", $5/1048576}'
-  sha256_file "dist/Plexdio-$ver-android.apk"
+  cp "$apk" "$out"
+  ls -l "$out" | awk '{printf "size: %.2f MB\n", $5/1048576}'
+  sha256_file "$out"
+  APK=$out
 }
 
 volume_has() { # volume version -> 0 if downloads/<version> exists in the volume
@@ -170,13 +206,14 @@ publish() {
 }
 
 release() {
-  local channel=stable released="" volume=$DEFAULT_VOLUME publish_it=1 rel=releases
+  local channel=stable released="" volume=$DEFAULT_VOLUME publish_it=1 rel=releases android=1
   while [ $# -gt 0 ]; do
     case "$1" in
       --channel) channel=$2; shift 2 ;;
       --released) released=$2; shift 2 ;;
       --volume) volume=$2; shift 2 ;;
       --no-publish) publish_it=0; shift ;;
+      --no-android) android=0; shift ;;
       --releases-dir) rel=$2; shift 2 ;;
       *) echo "release: unknown option $1" >&2; exit 2 ;;
     esac
@@ -191,11 +228,20 @@ release() {
   [ -n "$released" ] || released=$($PY date CHANGELOG.md "$ver")
   local iscc="${ISCC:-$HOME/.wine/drive_c/is7/ISCC.exe}"
   [ -f "$iscc" ] || { echo "Inno Setup not found at $iscc (set ISCC=…/ISCC.exe; see README, Releasing)" >&2; exit 1; }
+  if [ "$android" = 1 ] && [ ! -f "$SIGNING_ENV" ]; then
+    echo "the Android release key is missing: $SIGNING_ENV (set PLEXDIO_SIGNING_ENV, or --no-android)" >&2; exit 1
+  fi
   echo "== Plexdio $ver ($channel, $released)"
 
   build_exe
+  build_linux
+  local linux_pkg="dist/Plexdio-$ver-linux-x64.tar.gz" apk_pkg=()
+  if [ "$android" = 1 ]; then
+    build_android release
+    apk_pkg=("$APK")
+  fi
   local stage; stage=$(mktemp -d "${TMPDIR:-/tmp}/plexdio-release.XXXXXX")
-  trap 'rm -rf "$stage"' RETURN
+  trap 'rm -rf "$stage"; trap - RETURN' RETURN
   mkdir -p "$stage/pkg" "$stage/out"
   cp "$EXE" "$stage/pkg/plexdio.exe"
   cp LICENSE "$stage/pkg/LICENSE.txt"
@@ -214,7 +260,7 @@ release() {
   [ -f "$setup" ] || { echo "the installer was not built" >&2; exit 1; }
 
   $PY notes CHANGELOG.md "$ver" > "$stage/notes.md"
-  $PY stage "$rel" "$ver" "$channel" "$released" "$stage/notes.md" "$setup" "$zip"
+  $PY stage "$rel" "$ver" "$channel" "$released" "$stage/notes.md" "$setup" "$zip" "$linux_pkg" "${apk_pkg[@]}"
   mkdir -p dist
   cp "$rel/downloads/$ver/"*.exe "$rel/downloads/$ver/"*.zip dist/
   cp "$rel/downloads/$ver/SHA256SUMS" "dist/SHA256SUMS"

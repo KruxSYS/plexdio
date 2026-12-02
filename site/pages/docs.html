@@ -1,5 +1,5 @@
 <!-- title: Plexdio docs: install, updates, data and uninstall -->
-<!-- description: Installing Plexdio (installer or portable zip), signing in, updates, where your data lives, backups, uninstalling and keyboard shortcuts. -->
+<!-- description: Installing Plexdio on Windows (installer or portable zip), Linux and Android, signing in, updates, where your data lives, backups, uninstalling and keyboard shortcuts. -->
     <section class="page-head">
       <div class="container">
         <h1>Documentation</h1>
@@ -12,6 +12,8 @@
           <ul>
             <li><a href="#install">Install</a></li>
             <li><a href="#portable">Installer or portable</a></li>
+            <li><a href="#linux">Linux</a></li>
+            <li><a href="#android">Android</a></li>
             <li><a href="#sign-in">First sign-in</a></li>
             <li><a href="#updates">Updates</a></li>
             <li><a href="#data">Data and backup</a></li>
@@ -22,7 +24,9 @@
         </nav>
         <div class="prose">
           <h2 id="install">Install</h2>
-          <p>Get Plexdio from the <a href="/download">download page</a>. You need Windows 10 or 11 on a 64-bit (x64) PC.</p>
+          <p>Get Plexdio from the <a href="/download">download page</a>. On Windows you need Windows 10 or 11 on a 64-bit (x64) PC;
+            for Linux and Android see <a href="#linux">Linux</a> and <a href="#android">Android</a> below. The rest of this page
+            describes Windows unless it says otherwise.</p>
           <ul>
             <li><strong>Installer</strong> (<code>Plexdio-&lt;version&gt;-win-x64-setup.exe</code>): run it and follow the steps. It
               installs for your Windows user only, into <code>%LOCALAPPDATA%\Programs\Plexdio</code>, and needs no administrator
@@ -50,6 +54,45 @@
             (<em>Installed</em>, <em>Portable</em>, or <em>Standalone exe</em> for a bare <code>plexdio.exe</code> from an older
             download, which uses your Windows profile like an installed copy).</p>
 
+          <h2 id="linux">Linux</h2>
+          <p><code>Plexdio-&lt;version&gt;-linux-x64.tar.gz</code> runs on x86_64 Linux with glibc 2.30 or newer (Ubuntu 20.04,
+            Debian 11, Fedora 32 and later), on X11 or Wayland, and plays through ALSA (<code>libasound.so.2</code>; PipeWire and
+            PulseAudio systems reach their sound server through the ALSA plugin they install by default).</p>
+          <ul>
+            <li><strong>Install:</strong> <code>tar xzf Plexdio-&lt;version&gt;-linux-x64.tar.gz</code>, then in the folder run
+              <code>./plexdio</code> to try it, or <code>./install.sh</code> to install it for your user (<code>~/.local/bin</code>,
+              an app menu entry and the icon).</li>
+            <li><strong>Data:</strong> <code>~/.config/Plexdio</code> holds the settings and the Plex sign-in token (a file only you
+              can read, mode 0600, not encrypted); <code>~/.cache/Plexdio</code> holds the library cache, artwork, audio cache,
+              downloads and logs. <em>Start with system</em> writes <code>~/.config/autostart/plexdio.desktop</code>.</li>
+            <li><strong>Updates:</strong> Plexdio on Linux does not update itself. Settings → About links to the download page;
+              unpack the new tarball and run its <code>./install.sh</code> again.</li>
+            <li><strong>Uninstall:</strong> <code>./install.sh --uninstall</code> removes the program, the menu entry and the icon and
+              keeps your data; delete the two folders above to remove that too.</li>
+            <li><strong>Differences from Windows:</strong> no tray icon (closing the window quits), no portable mode, no global media
+              keys under Wayland. A second launch raises the running window.</li>
+          </ul>
+
+          <h2 id="android">Android</h2>
+          <p><code>Plexdio-&lt;version&gt;-android.apk</code> runs on Android 8.0 and later (arm64 phones and tablets, x86_64
+            emulators). It is not on Google Play or F-Droid yet, and so far it has run on the emulator only.</p>
+          <ul>
+            <li><strong>Install:</strong> open the APK from your browser or file manager and allow installs from that app when
+              Android asks (or <code>adb install</code>). On Android 13 and later, allow notifications: the playback notification
+              and the lock-screen controls need them.</li>
+            <li><strong>Signing key:</strong> every release APK is signed with the same key, so a new version installs over the old one
+              and keeps your sign-in and downloads. Its certificate's SHA-256 is
+              <code>29:FB:B4:F5:BB:4F:09:26:C9:C2:CE:13:67:EF:EF:23:7E:38:07:5D:51:67:B5:18:F4:E5:A6:E2:66:E0:CD:51</code>; check it
+              with <code>apksigner verify --print-certs</code>. An APK signed with any other key is not ours.</li>
+            <li><strong>Playback</strong> continues in the background and with the screen off, with the notification, lock-screen and
+              headset controls. Unplugging headphones or another app taking the audio pauses it. Back closes sheets, then pages,
+              and at the top leaves the app with the music still playing.</li>
+            <li><strong>Data</strong> lives in the app's private storage (no storage permission, and Plexdio never reads your music
+              files). <em>Settings → Apps → Plexdio → Storage</em> clears it; uninstalling removes it.</li>
+            <li><strong>Updates:</strong> no self-update; download and install the new APK. No tray, mini-player, Discord or autostart
+              on Android; Settings → <em>Text size</em> replaces the desktop zoom.</li>
+          </ul>
+
           <h2 id="sign-in">First sign-in</h2>
           <ol>
             <li>Start Plexdio and choose <em>Sign in with Plex</em>. Your browser opens plex.tv with a code that is also shown in
@@ -59,11 +102,11 @@
             <li>The first sync copies the library into a local cache. After that, Plexdio opens the cached library at once and
               syncs changes in the background.</li>
           </ol>
-          <p>The Plex sign-in is stored in the Windows Credential Manager (as “Plexdio”), never in a settings file. <em>Sign
-            out</em> in Settings → Account removes it.</p>
+          <p>On Windows the Plex sign-in is stored in the Windows Credential Manager (as “Plexdio”), never in a settings file; on
+            Linux and Android it is a file only you (or the app) can read. <em>Sign out</em> in Settings → Account removes it.</p>
 
           <h2 id="updates">Updates</h2>
-          <p>Plexdio checks this website for a new version a few seconds after it starts and then at most once a day. When there
+          <p>On Windows, Plexdio checks this website for a new version a few seconds after it starts and then at most once a day. When there
             is one, a notice appears above the page and in <em>Settings → About</em>, with a link to the release notes.</p>
           <ul>
             <li><em>Update now</em> in an installed copy downloads the new installer, checks its SHA-256 against the update
@@ -125,8 +168,8 @@
           </details>
           <details>
             <summary>Has it been tested with a real Plex server?</summary>
-            <p>Not yet. Plexdio has been tested against its own mock Plex server under Wine and on a Windows 11 VM, and real audio
-              output has not been checked. Cast is experimental. Please report what you find.</p>
+            <p>Not yet. Plexdio has been tested against its own mock Plex server under Wine, on a Windows 11 VM, on Linux and on an
+              Android emulator, and real audio output has not been listened to. Cast is experimental. Please report what you find.</p>
           </details>
           <details>
             <summary>Can I move a portable copy?</summary>

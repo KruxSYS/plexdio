@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "mockplex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "serde_json",
@@ -2045,7 +2045,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plexdio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "beat-this",
  "cpal",
@@ -2083,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "plexdio-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jni 0.21.1",
  "plexdio",

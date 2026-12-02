@@ -93,7 +93,7 @@ const Plexdio = (() => {
     if (!target) return;
     try {
       const info = await getJson("/api/v1/version?channel=stable&arch=x64-setup");
-      if (info) target.textContent = "Latest: " + info.version + " · Windows 10/11 x64";
+      if (info) target.textContent = "Latest: " + info.version + " · Windows, Linux and Android";
     } catch (e) { /* keep the static text */ }
   }
 

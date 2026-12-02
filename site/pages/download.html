@@ -1,12 +1,13 @@
-<!-- title: Download Plexdio for Windows -->
-<!-- description: Download Plexdio for Windows 10 and 11 (x64): the installer or the portable zip, with SHA-256 checksums. -->
+<!-- title: Download Plexdio for Windows, Linux and Android -->
+<!-- description: Download Plexdio for Windows 10 and 11 (installer or portable zip), Linux x86_64 (tarball) and Android 8.0+ (APK), with SHA-256 checksums. -->
 <!-- scripts: download.js -->
     <section class="page-head">
       <div class="container">
         <h1>Download Plexdio</h1>
-        <p>For Windows 10 and Windows 11, x64. The installer adds a Start menu shortcut and an uninstaller and updates itself
-          silently. The portable zip runs from any folder and keeps its settings next to the program. Both are listed with their
-          SHA-256 checksum.</p>
+        <p>For Windows 10 and 11 (x64), Linux (x86_64) and Android 8.0 and later. On Windows the installer adds a Start menu
+          shortcut and an uninstaller and updates itself silently; the portable zip runs from any folder and keeps its settings
+          next to the program. The Linux tarball and the Android APK update by downloading the new version. Every file is listed
+          with its SHA-256 checksum.</p>
       </div>
     </section>
     <section>
@@ -30,10 +31,23 @@
             installer or <code>plexdio.exe</code>. Check the SHA-256 above, then choose <em>More info → Run anyway</em>.</p>
         </article>
         <article class="card">
+          <h3>Android signing key</h3>
+          <p>The APK is not on Google Play or F-Droid yet. Allow installs from your browser or file manager when Android asks. Every
+            release is signed with the same key, so a new APK installs over the old one and keeps your data. Its certificate's
+            SHA-256 is <code>29:FB:B4:F5:BB:4F:09:26:C9:C2:CE:13:67:EF:EF:23:7E:38:07:5D:51:67:B5:18:F4:E5:A6:E2:66:E0:CD:51</code>
+            (<code>apksigner verify --print-certs</code>).</p>
+        </article>
+        <article class="card">
+          <h3>Linux</h3>
+          <p>Unpack the tarball and run <code>./plexdio</code>, or <code>./install.sh</code> to add it to your app menu
+            (<code>./install.sh --uninstall</code> removes it). It needs glibc 2.30 or newer, X11 or Wayland and ALSA
+            (<code>libasound.so.2</code>, there by default on PipeWire and PulseAudio systems).</p>
+        </article>
+        <article class="card">
           <h3>Requirements</h3>
-          <p>Windows 10 or 11, 64-bit, a Plex account and a Plex Media Server with a music library. Plexdio is in development:
-            it has been tested against a mock Plex server only. See the <a href="/docs">docs</a> for installing, updating and
-            where your data lives.</p>
+          <p>A Plex account and a Plex Media Server with a music library. Plexdio is in development: it has been tested against a
+            mock Plex server only, and the Android build on an emulator only. See the <a href="/docs">docs</a> for installing,
+            updating and where your data lives.</p>
         </article>
       </div>
     </section>

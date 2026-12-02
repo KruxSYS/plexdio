@@ -5,17 +5,21 @@
     release_manifest.py notes CHANGELOG VERSION          print the version's CHANGELOG section (fails if missing)
     release_manifest.py date CHANGELOG VERSION           print the section's date (YYYY-MM-DD)
     release_manifest.py zip OUT.zip SRC_DIR TOP_NAME DATE   deterministic zip of SRC_DIR as TOP_NAME/...
-    release_manifest.py stage RELEASES_DIR VERSION CHANNEL RELEASED NOTES.md SETUP.exe PORTABLE.zip
+    release_manifest.py stage RELEASES_DIR VERSION CHANNEL RELEASED NOTES.md SETUP.exe PORTABLE.zip [LINUX.tar.gz [ANDROID.apk]]
     release_manifest.py manifests RELEASES_DIR            rebuild updates/* from api/releases.json
 
 The releases folder mirrors what the website serves from the plexdio-releases volume:
 
-    downloads/<ver>/<setup.exe>, <portable.zip>, SHA256SUMS, NOTES.md
+    downloads/<ver>/<setup.exe>, <portable.zip>, <linux.tar.gz>, <android.apk>, SHA256SUMS, NOTES.md
     api/releases.json                         every package, newest first (GET /api/v1/releases)
     updates/<channel>/<arch>.json             newest package per channel (GET /api/v1/version)
 
 Manifest entries use Screvia's VersionInfo fields (version, channel, arch, released_at, notes_md,
 download_url, sha256, size, min_supported); releases.json adds file_name and notes_html.
+
+Packages ("arch"): x64-setup (Windows installer), x64 (Windows portable zip), linux-x64 (tarball) and android
+(APK). Only the two Windows packages update themselves; the Linux and Android manifests exist so the download
+page can ask /api/v1/version for every package the same way.
 """
 import hashlib
 import html
@@ -28,7 +32,9 @@ import zipfile
 
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 CHANNELS = ("stable", "beta")
-ARCHES = ("x64", "x64-setup")
+ARCHES = ("x64", "x64-setup", "linux-x64", "android")
+# Order on the download page and in releases.json within a version.
+ARCH_ORDER = {"x64-setup": 0, "x64": 1, "linux-x64": 2, "android": 3}
 
 
 def die(msg):
@@ -230,7 +236,7 @@ def rebuild_manifests(root):
             write_json(path, {k: best.get(k) for k in VERSION_INFO_FIELDS})
 
 
-def stage(root, version, channel, released, notes_path, setup, portable):
+def stage(root, version, channel, released, notes_path, setup, portable, linux=None, android=None):
     semver_key(version)
     if channel not in CHANNELS:
         die(f"channel must be one of {CHANNELS}")
@@ -246,7 +252,14 @@ def stage(root, version, channel, released, notes_path, setup, portable):
     notes_html = markdown_html(notes_md)
     os.makedirs(dest + ".tmp", exist_ok=True)
     entries = []
-    for arch, src in (("x64-setup", setup), ("x64", portable)):
+    packages = [("x64-setup", setup), ("x64", portable)]
+    if linux:
+        packages.append(("linux-x64", linux))
+    if android:
+        packages.append(("android", android))
+    for arch, src in packages:
+        if not os.path.isfile(src):
+            die(f"package not found: {src}")
         name = os.path.basename(src)
         shutil.copyfile(src, os.path.join(dest + ".tmp", name))
         entries.append({
@@ -269,7 +282,9 @@ def stage(root, version, channel, released, notes_path, setup, portable):
         f.write(f"# Plexdio {version} ({released})\n\n{notes_md}\n")
     os.replace(dest + ".tmp", dest)
     releases = entries + releases
-    releases.sort(key=lambda r: (semver_key(r["version"]), r["arch"] == "x64-setup"), reverse=True)
+    # Newest version first; within a version the download-page order (installer first).
+    releases.sort(key=lambda r: ARCH_ORDER.get(r["arch"], 99))
+    releases.sort(key=lambda r: semver_key(r["version"]), reverse=True)
     write_json(os.path.join(root, "api", "releases.json"), releases)
     rebuild_manifests(root)
     for e in entries:
@@ -291,7 +306,7 @@ def main(argv):
         print(changelog_section(args[0], args[1])[0])
     elif cmd == "zip" and len(args) == 4:
         make_zip(*args)
-    elif cmd == "stage" and len(args) == 7:
+    elif cmd == "stage" and 7 <= len(args) <= 9:
         stage(*args)
     elif cmd == "manifests" and len(args) == 1:
         rebuild_manifests(args[0])

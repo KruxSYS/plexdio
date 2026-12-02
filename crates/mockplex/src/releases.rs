@@ -3,7 +3,7 @@
 //!
 //! `mockplex --releases DIR [--port N] [--bind ADDR]` serves a releases folder as written by
 //! `./build.sh release --releases-dir DIR`:
-//! - `/api/v1/version?channel=stable|beta&arch=x64|x64-setup` -> `DIR/updates/<channel>/<arch>.json`, or 404
+//! - `/api/v1/version?channel=stable|beta&arch=x64|x64-setup|linux-x64|android` -> `DIR/updates/<channel>/<arch>.json`, or 404
 //! - `/api/v1/releases` -> `DIR/api/releases.json`, or `[]`
 //! - `/downloads/<ver>/<file>` -> the file, with Content-Length
 //! - `/download`, `/changelog` -> a tiny HTML page (the app opens these in the browser)
@@ -49,7 +49,9 @@ fn route(dir: &Path, url: &str) -> Result<Response<std::io::Cursor<Vec<u8>>>, Pa
             let arch = match query(url, "arch").as_str() {
                 "" | "x64" => "x64",
                 "x64-setup" => "x64-setup",
-                _ => return Ok(json(404, r#"{"error":"arch must be x64 or x64-setup."}"#.into())),
+                "linux-x64" => "linux-x64",
+                "android" => "android",
+                _ => return Ok(json(404, r#"{"error":"arch must be x64, x64-setup, linux-x64 or android."}"#.into())),
             };
             match std::fs::read_to_string(dir.join("updates").join(ch).join(format!("{arch}.json"))) {
                 Ok(body) => Ok(json(200, body)),

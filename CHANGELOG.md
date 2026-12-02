@@ -10,6 +10,11 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+Plexdio now runs on Linux and Android as well as Windows. All three are on the
+[download page](https://plexdio.kruxsys.com/download).
+
 ### Added
 
 - **Plexdio for Linux (x86_64).** A tarball with the binary, a `.desktop` entry, an icon and an
@@ -22,12 +27,17 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
   keyboard, and play with a foreground media session: notification, lock-screen and headset
   controls, audio focus, headphone-unplug pause, and playback with the screen off. Back closes
   sheets and pages, then leaves the task with the music still playing; signing out stops the service.
-  No tray, mini-player, Discord, autostart or self-update.
+  No tray, mini-player, Discord, autostart or self-update. Release APKs are signed with Plexdio's own
+  key (certificate SHA-256 `29:FB:B4:F5:BB:4F:09:26:C9:C2:CE:13:67:EF:EF:23:7E:38:07:5D:51:67:B5:18:F4:E5:A6:E2:66:E0:CD:51`),
+  so later versions install over this one.
 - **Touch-first layout** for phones and tablets: bottom navigation (a rail in landscape), mini bar
   and Now Playing/Queue/Lyrics sheets, 64 dp rows, 48 dp targets, ⋮ action sheets, long-press
   multi-select and playlist Edit mode with drag handles. Android always uses it; `--touch` /
   `PLEXDIO_TOUCH=1` enables it on the desktop for development.
-- **Build:** `./build.sh linux`, `./build.sh android` and `./build.sh all`;
+- **Downloads:** the website offers the Linux tarball and the Android APK next to the Windows installer
+  and portable zip, each with its SHA-256 and a verify command.
+- **Build:** `./build.sh linux`, `./build.sh android` and `./build.sh all`; `./build.sh release` now
+  builds and publishes all four packages;
   `tools/setup-android.sh` installs the pinned SDK, NDK, Rust targets and cargo-ndk. APK signing
   reads `PLEXDIO_KEYSTORE`, `PLEXDIO_KEYSTORE_PASS`, `PLEXDIO_KEY_ALIAS` and `PLEXDIO_KEY_PASS`.
 - A headless touch-layout test that renders every touch screen at 412×915 and 915×412 and fails on

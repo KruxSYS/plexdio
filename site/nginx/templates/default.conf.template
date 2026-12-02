@@ -3,7 +3,7 @@
 #
 #   /                       the static site, baked into the image (clean URLs: /download -> download.html)
 #   /healthz                200 "ok", from the image alone (healthy before anything is published)
-#   /api/v1/version         update manifest per channel and package: ?channel=stable|beta&arch=x64|x64-setup
+#   /api/v1/version         update manifest per channel and package: ?channel=stable|beta&arch=x64|x64-setup|linux-x64|android
 #                           -> /srv/releases/updates/<channel>/<arch>.json, or 404 (Screvia's endpoint and format)
 #   /api/v1/releases        every published package -> /srv/releases/api/releases.json, or [] when none
 #   /downloads/<ver>/<file> release files from the plexdio-releases volume (read-only)
@@ -20,11 +20,13 @@ map $arg_arch $plexdio_arch {
     ""        x64;
     x64       x64;
     x64-setup x64-setup;
+    linux-x64 linux-x64;
+    android   android;
 }
 # Binaries download as attachments; checksums and notes open as text.
 map $uri $plexdio_disposition {
     default        "";
-    ~*\.(exe|zip)$ attachment;
+    ~*\.(exe|zip|gz|apk)$ attachment;
 }
 
 server {
@@ -63,7 +65,7 @@ server {
             return 404 '{"error":"channel must be stable or beta."}\n';
         }
         if ($plexdio_arch = "") {
-            return 404 '{"error":"arch must be x64 or x64-setup."}\n';
+            return 404 '{"error":"arch must be x64, x64-setup, linux-x64 or android."}\n';
         }
         root /srv/releases;
         try_files /updates/$plexdio_channel/$plexdio_arch.json @no_release;
@@ -102,6 +104,8 @@ server {
         types {
             application/vnd.microsoft.portable-executable exe;
             application/zip                               zip;
+            application/gzip                              gz;
+            application/vnd.android.package-archive       apk;
             text/plain                                    md;
         }
         default_type text/plain;

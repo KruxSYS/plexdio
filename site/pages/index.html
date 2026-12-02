@@ -1,20 +1,20 @@
-<!-- title: Plexdio — a small, native Windows music player for Plex -->
-<!-- description: Plexdio is a small, native Windows 10/11 music player for Plex: an offline-first library, gapless playback, lyrics, radio, visualisers and Ride. No Electron, no runtime, no telemetry. -->
+<!-- title: Plexdio — a small, native music player for Plex -->
+<!-- description: Plexdio is a small, native music player for Plex on Windows 10/11, Linux and Android: an offline-first library, gapless playback, lyrics, radio, visualisers and Ride. No Electron, no runtime, no telemetry. -->
 <!-- path: / -->
     <section class="hero">
       <div class="container">
         <div>
           <p class="eyebrow"><span class="tag">MOD/03</span><span class="badge badge-beta">In development</span></p>
-          <h1>A small, native Windows music player for Plex.</h1>
-          <p class="lead">Plexdio is a lean alternative to Plexamp for Windows 10 and 11: a native app with no runtime and no
+          <h1>A small, native music player for Plex.</h1>
+          <p class="lead">Plexdio is a lean alternative to Plexamp for Windows, Linux and Android: a native app with no runtime and no
             Electron, an offline-first library that opens instantly, gapless playback and a now-playing visualiser with nine
             retro looks.</p>
           <div class="actions">
-            <a class="btn btn-primary" href="/download">Download for Windows</a>
+            <a class="btn btn-primary" href="/download">Download</a>
             <a class="btn btn-secondary" href="/docs">Read the docs</a>
             <a class="btn btn-secondary" href="https://github.com/KruxSYS/plexdio"><svg class="gh-mark" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a>
           </div>
-          <p class="meta"><span id="latest-version">Windows 10 and 11 · x64</span> · Installer or portable zip · No telemetry · <a href="/privacy">Privacy</a></p>
+          <p class="meta"><span id="latest-version">Windows, Linux and Android</span> · Installer, portable zip, tarball or APK · No telemetry · <a href="/privacy">Privacy</a></p>
         </div>
         <figure class="mockup">
           <img src="/assets/img/home.webp" srcset="/assets/img/home-640.webp 640w, /assets/img/home.webp 1280w" sizes="(max-width: 900px) 100vw, 46vw"
@@ -117,7 +117,8 @@
         <article class="card">
           <h3>System requirements</h3>
           <ul class="checklist">
-            <li>Windows 10 or Windows 11, 64-bit (x64)</li>
+            <li>Windows 10 or 11 (x64); Linux x86_64 with glibc 2.30+ (Ubuntu 20.04, Debian 11, Fedora 32 and later), X11 or
+              Wayland; or Android 8.0+ (arm64 or x86_64)</li>
             <li>A Plex account and a Plex Media Server with a music library</li>
             <li>About 30 MB of disk space, plus the library cache and any songs you download</li>
           </ul>
@@ -125,9 +126,10 @@
         <article class="card">
           <h3>Good to know</h3>
           <ul class="caveats">
-            <li>Tested against Plexdio's own mock Plex server under Wine and on a Windows 11 VM. It has never talked to a real Plex server or plex.tv.</li>
+            <li>Tested against Plexdio's own mock Plex server under Wine, on a Windows 11 VM, on Linux (X11 and Wayland) and on an Android emulator. It has never talked to a real Plex server or plex.tv.</li>
+            <li>The Android APK has run on the x86_64 emulator only, not yet on a real phone.</li>
             <li>Cast is experimental.</li>
-            <li>Real audio output has not been checked: there is no audio device in Wine or the test VM.</li>
+            <li>Real audio output has not been listened to: Windows was tested without an audio device, Linux through ALSA captures.</li>
             <li>The files are not code-signed, so Windows SmartScreen may warn the first time they run.</li>
           </ul>
         </article>
