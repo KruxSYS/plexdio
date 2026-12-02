@@ -686,6 +686,13 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
             gfx.pending_textures.clear();
         }
         self.app.on_exit();
+        // On Wayland the softbuffer surface and egui-winit's clipboard thread talk over winit's
+        // connection, which goes away with the event loop as soon as `run_app` returns: drop
+        // them now, while it still exists (dropping them later segfaults on exit).
+        #[cfg(not(windows))]
+        {
+            self.gfx = None;
+        }
     }
 }
 

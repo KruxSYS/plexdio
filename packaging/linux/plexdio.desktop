@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Plexdio
+GenericName=Music Player
+Comment=A small, native music player for Plex
+Exec=plexdio
+Icon=plexdio
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=plex;music;player;audio;
+StartupWMClass=plexdio

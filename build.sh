@@ -3,6 +3,9 @@
 #
 #   ./build.sh                 release exe -> dist/plexdio.exe (no installer, nothing published)
 #   ./build.sh test            run the test suite (host)
+#   ./build.sh linux           Linux x86_64 release -> dist/Plexdio-<ver>-linux-x64.tar.gz (+ .sha256)
+#   ./build.sh android         signed APK (arm64-v8a + x86_64) -> dist/Plexdio-<ver>-android.apk (+ .sha256)
+#   ./build.sh all             dist + linux + android
 #   ./build.sh release [opts]  build and stage a release, then publish it (see below)
 #   ./build.sh publish [opts]  publish an already staged release into the website's releases volume
 #
@@ -22,9 +25,16 @@
 #   options: --volume NAME (live-plexmusicplayer_plexdio-releases)  --version X.Y.Z (Cargo.toml)  --releases-dir DIR
 #   Volumes: live-plexmusicplayer_plexdio-releases (live site), stage-plexmusicplayer_plexdio-releases (staging),
 #            dev-plexmusicplayer_plexdio-releases (a local `docker compose up`).
+#
+# linux: cargo-zigbuild against glibc $LINUX_GLIBC (so the binary runs on older distros than the build host),
+#   then a tarball Plexdio-<ver>-linux-x64/ with plexdio, plexdio.desktop, plexdio.png, README.txt,
+#   LICENSE.txt and install.sh (per-user install into ~/.local). Needs zig + cargo-zigbuild and libasound2-dev.
+# android: see tools/setup-android.sh for the SDK/NDK/cargo-ndk it needs; signing in android/app/build.gradle
+#   (PLEXDIO_KEYSTORE, PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS, PLEXDIO_KEY_PASS, else the local debug key).
 set -euo pipefail
 cd "$(dirname "$0")"
 TARGET=x86_64-pc-windows-gnu
+LINUX_GLIBC=2.31
 ALPINE="alpine:3.22@sha256:2e0b81d60597f449baa56dc25d355367869d2dca4cd57e866f1e2b52af3eb55f"
 DEFAULT_VOLUME=live-plexmusicplayer_plexdio-releases
 PY="python3 -I tools/release_manifest.py"
@@ -49,6 +59,67 @@ build_exe() {
 }
 
 version() { $PY version Cargo.toml; }
+
+sha256_file() { # file -> writes file.sha256 ("<hash>  <name>", sha256sum -c compatible)
+  (cd "$(dirname "$1")" && sha256sum "$(basename "$1")" > "$(basename "$1").sha256")
+  cat "$1.sha256"
+}
+
+build_linux() {
+  local ver; ver=$(version)
+  # The build host's libasound.so needs a newer glibc than the one we link against; that is between
+  # libasound and the glibc of the machine that runs us (its own libasound matches it), so lld must not
+  # reject it. Our own binary's symbol versions stay <= $LINUX_GLIBC (checked below).
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined" \
+    cargo zigbuild --release --target "x86_64-unknown-linux-gnu.$LINUX_GLIBC" -p plexdio
+  local bin=target/x86_64-unknown-linux-gnu/release/plexdio
+  file "$bin"
+  ls -l "$bin" | awk '{printf "size: %.2f MB\n", $5/1048576}'
+  # The newest glibc symbol version the binary needs (the README states it).
+  local glibc
+  glibc=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | sed 's/GLIBC_//')
+  echo "needs glibc >= $glibc"
+  [ "$(printf '%s\n%s\n' "$glibc" "$LINUX_GLIBC" | sort -V | tail -1)" = "$LINUX_GLIBC" ] || {
+    echo "the binary needs glibc $glibc, newer than the $LINUX_GLIBC baseline" >&2; exit 1; }
+  echo "shared libraries:"; objdump -p "$bin" | awk '/NEEDED/ {print "  " $2}'
+  local stage; stage=$(mktemp -d "${TMPDIR:-/tmp}/plexdio-linux.XXXXXX")
+  trap 'rm -rf "$stage"' RETURN
+  local dir="$stage/Plexdio-$ver-linux-x64"
+  mkdir -p "$dir"
+  install -m 0755 "$bin" "$dir/plexdio"
+  install -m 0644 packaging/linux/plexdio.desktop "$dir/plexdio.desktop"
+  install -m 0644 assets/icon.png "$dir/plexdio.png"
+  install -m 0755 packaging/linux/install.sh "$dir/install.sh"
+  sed -e "s/@VERSION@/$ver/g" -e "s/@GLIBC@/$glibc/g" packaging/linux/README.txt > "$dir/README.txt"
+  cp LICENSE "$dir/LICENSE.txt"
+  mkdir -p dist
+  local tgz="dist/Plexdio-$ver-linux-x64.tar.gz"
+  # Stable order, owner and times, so rebuilding the same commit gives the same tarball contents.
+  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
+    -czf "$tgz" "Plexdio-$ver-linux-x64"
+  tar -tzvf "$tgz"
+  sha256_file "$tgz"
+}
+
+build_android() {
+  local ver; ver=$(version)
+  local sdk="${ANDROID_HOME:-}"
+  [ -n "$sdk" ] && [ -d "$sdk/ndk" ] || { echo "no Android NDK under \$ANDROID_HOME ($sdk); run tools/setup-android.sh and export what it prints" >&2; exit 1; }
+  command -v cargo-ndk >/dev/null || { echo "cargo-ndk is missing; run tools/setup-android.sh" >&2; exit 1; }
+  rm -rf android/app/src/main/jniLibs
+  # cargo-ndk builds the cdylib for both ABIs and copies libplexdio_android.so into jniLibs/<abi>/.
+  cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p plexdio-android
+  file android/app/src/main/jniLibs/*/libplexdio_android.so
+  (cd android && ./gradlew --no-daemon -q -PplexdioVersion="$ver" assembleRelease)
+  local apk=android/app/build/outputs/apk/release/app-release.apk
+  [ -f "$apk" ] || { echo "Gradle did not produce $apk" >&2; exit 1; }
+  local bt; bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
+  "$bt/apksigner" verify --print-certs "$apk" | sed -n '1,3p'
+  mkdir -p dist
+  cp "$apk" "dist/Plexdio-$ver-android.apk"
+  ls -l "dist/Plexdio-$ver-android.apk" | awk '{printf "size: %.2f MB\n", $5/1048576}'
+  sha256_file "dist/Plexdio-$ver-android.apk"
+}
 
 volume_has() { # volume version -> 0 if downloads/<version> exists in the volume
   docker run --rm --network none -v "$1:/dest:ro" "$ALPINE" test -e "/dest/downloads/$2"
@@ -159,7 +230,14 @@ case "${1:-dist}" in
     cp "$EXE" dist/plexdio.exe
     cp assets/icon.ico dist/plexdio.ico
     ;;
+  linux) build_linux ;;
+  android) build_android ;;
+  all)
+    "$0" dist
+    build_linux
+    build_android
+    ;;
   release) shift; release "$@" ;;
   publish) shift; publish "$@" ;;
-  *) echo "usage: $0 [dist|test|release [options]|publish [options]]" >&2; exit 2 ;;
+  *) echo "usage: $0 [dist|test|linux|android|all|release [options]|publish [options]]" >&2; exit 2 ;;
 esac
