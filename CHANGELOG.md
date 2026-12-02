@@ -10,6 +10,11 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
+Android is smoother and no longer hangs after being swiped away. OpenGL ES rendering comes with an
+automatic CPU fallback, and the CPU path is faster.
+
 ### Changed
 
 - **Android draws with OpenGL ES** (egui_glow) by default. This is not yet measured on real

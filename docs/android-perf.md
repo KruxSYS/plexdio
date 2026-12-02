@@ -1,6 +1,6 @@
 # Android performance
 
-How to profile Plexdio on Android, the measurements behind the Android performance work (unreleased), and
+How to profile Plexdio on Android, the measurements behind the Android performance work in 0.2.1, and
 what was changed and why.
 
 > **Renderer status.**
