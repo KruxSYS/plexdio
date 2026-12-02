@@ -167,6 +167,9 @@ pub fn wake() {
 pub struct RunnerOptions {
     pub viewport: egui::ViewportBuilder,
     pub background: egui::Color32,
+    /// Log frame and lifecycle timings (as with `PLEXDIO_PROFILE`; Android has no env vars, so
+    /// it passes the `plexdio_profile` launch extra here).
+    pub profile: bool,
     /// The activity the event loop runs in.
     #[cfg(target_os = "android")]
     pub android_app: Option<winit::platform::android::activity::AndroidApp>,
@@ -195,6 +198,8 @@ struct Runner<A: UiApp> {
     exiting: bool,
     /// Frame timing (only with `PLEXDIO_PROFILE` set).
     profile: Option<Profile>,
+    /// When `resumed` started creating the window, until the first frame is presented.
+    resume_at: Option<Instant>,
     /// When the window was last checked to still be on a monitor.
     last_screen_check: Instant,
     /// The window's current logical minimum client size (main window or mini-player).
@@ -304,6 +309,7 @@ pub fn run<A: UiApp + 'static>(
     }
 
     let app = make_app(&ctx, proxy);
+    let profile = options.profile || std::env::var_os("PLEXDIO_PROFILE").is_some();
     let mut runner = Runner {
         app,
         ctx,
@@ -312,7 +318,8 @@ pub fn run<A: UiApp + 'static>(
         next_repaint,
         needs_paint: true,
         exiting: false,
-        profile: std::env::var_os("PLEXDIO_PROFILE").map(|_| Profile::default()),
+        profile: profile.then(Profile::default),
+        resume_at: None,
         last_screen_check: Instant::now(),
         min_size: None,
         pending_textures: egui::TexturesDelta::default(),
@@ -392,6 +399,9 @@ struct Profile {
     tess: f64,
     fill: f64,
     render: f64,
+    /// The slowest frame (ui to present) and frames over 50 ms since the last line.
+    max: f64,
+    slow: u32,
     prims: usize,
     /// Frames that showed the app's video, and their ui/render share.
     direct_frames: u32,
@@ -404,11 +414,14 @@ struct Profile {
 impl Profile {
     fn maybe_log(&mut self) {
         let since = *self.since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= Duration::from_secs(10) && self.frames > 0 {
+        if since.elapsed() >= PROFILE_EVERY && self.frames > 0 {
             let n = self.frames as f64;
             log::info!(
-                "frame profile: {:.1} fps; per frame ui {:.2} ms, tessellate {:.2}, fill {:.2}, egui render {:.2} ({} shapes), video {:.2}, present {:.2}",
+                "frame profile: {:.1} fps; per frame total {:.2} ms (max {:.1}, {} over 50 ms), ui {:.2}, tessellate {:.2}, fill {:.2}, egui render {:.2} ({} shapes), video {:.2}, present {:.2}",
                 n / since.elapsed().as_secs_f64(),
+                (self.ui + self.tess + self.fill + self.render + self.video + self.present) / n,
+                self.max,
+                self.slow,
                 self.ui / n,
                 self.tess / n,
                 self.fill / n,
@@ -431,6 +444,9 @@ impl Profile {
         }
     }
 }
+
+/// How often the profiler logs. Short on Android, to catch scroll bursts.
+const PROFILE_EVERY: Duration = if cfg!(target_os = "android") { Duration::from_secs(2) } else { Duration::from_secs(10) };
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -613,8 +629,17 @@ impl<A: UiApp> Runner<A> {
                 p.direct_ui += ui_ms;
             }
             p.video += video_ms;
-            p.present += ms(t_present);
+            let present_ms = ms(t_present);
+            p.present += present_ms;
+            let total = ui_ms + tess_ms + fill_ms + video_ms + render_ms + present_ms;
+            p.max = p.max.max(total);
+            if total > 50.0 {
+                p.slow += 1;
+            }
             p.maybe_log();
+        }
+        if let Some(t) = self.resume_at.take() {
+            log::info!("lifecycle: resume to first frame presented {:.1} ms", ms(t));
         }
     }
 }
@@ -624,11 +649,14 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
         if self.gfx.is_some() {
             return;
         }
+        let t = Instant::now();
+        self.resume_at = Some(t);
         match self.create_gfx(event_loop) {
             Ok(gfx) => {
                 self.app.on_window_created(&self.ctx, &gfx.window);
                 self.gfx = Some(gfx);
                 self.needs_paint = true;
+                log::info!("lifecycle: window created in {:.1} ms", ms(t));
             }
             Err(e) => {
                 log::error!("{e}");
@@ -641,10 +669,12 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
     /// is invalid now) but keep the renderer and its font atlas for the next `resumed`.
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        let t = Instant::now();
         if let Some(gfx) = self.gfx.take() {
-            log::info!("suspended: window released");
             self.saved_renderer = Some(gfx.renderer);
+            log::info!("lifecycle: suspended, window released in {:.1} ms", ms(t));
         }
+        self.resume_at = None;
         self.background_at = Some(Instant::now());
     }
 
@@ -707,7 +737,11 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
         if self.gfx.is_none() {
             // In the background: no window, but the app keeps running about once a second.
             if self.background_at.is_some_and(|t| t.elapsed() >= BACKGROUND_TICK) {
+                let t = Instant::now();
                 self.background_frame();
+                if self.profile.is_some() {
+                    log::info!("lifecycle: background frame {:.2} ms", ms(t));
+                }
                 self.background_at = Some(Instant::now());
             }
             let next = self.background_at.map_or(Instant::now() + BACKGROUND_TICK, |t| t + BACKGROUND_TICK);
@@ -747,7 +781,9 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         // Quitting while minimized can leave deltas queued; epaint asserts on dropping them.
         self.pending_textures.clear();
+        let t = Instant::now();
         self.app.on_exit();
+        log::info!("lifecycle: on_exit took {:.1} ms", ms(t));
         // On Wayland the softbuffer surface and egui-winit's clipboard thread talk over winit's
         // connection, which goes away with the event loop as soon as `run_app` returns: drop
         // them now, while it still exists (dropping them later segfaults on exit).

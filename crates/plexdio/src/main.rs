@@ -83,6 +83,7 @@ fn main() {
             .with_min_inner_size(min_size)
             .with_icon(load_icon())
             .with_drag_and_drop(false),
+        profile: false,
         background: theme::BG,
         // The desktop binary is not built for Android (the app is `plexdio-android`'s
         // NativeActivity); this field only lets `cargo clippy --workspace` check the target.

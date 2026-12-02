@@ -6,7 +6,7 @@
 mod jni_call;
 pub mod media;
 
-pub use jni_call::{launch_extra, move_task_to_back, open_url, set_activity};
+pub use jni_call::{launch_extra, launch_flag, move_task_to_back, open_url, set_activity};
 pub use winit::platform::android::activity::AndroidApp;
 
 use crate::config::Config;
@@ -43,11 +43,17 @@ pub fn run(app: AndroidApp) {
         args.push("--plex-tv-url".to_string());
         args.push(url);
     }
+    // `--ez plexdio_profile true` logs frame and lifecycle timings to logcat (docs/android-perf.md).
+    let profile = launch_flag("plexdio_profile");
+    if profile {
+        log::info!("profiling on (plexdio_profile)");
+    }
     let opts = LaunchOptions::from_args(args);
     let config = Config::load();
     let options = RunnerOptions {
         viewport: egui::ViewportBuilder::default().with_title("Plexdio"),
         background: crate::ui::theme::BG,
+        profile,
         android_app: Some(app),
     };
     let ctx = egui::Context::default();

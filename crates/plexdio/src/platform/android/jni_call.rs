@@ -73,6 +73,15 @@ pub fn launch_extra(name: &str) -> Option<String> {
     .flatten()
 }
 
+/// A boolean extra of the intent that started the activity (`am start --ez name true`).
+pub fn launch_flag(name: &str) -> bool {
+    with_activity("launchFlag", |env, act| {
+        let n = env.new_string(name)?;
+        env.call_method(act, "launchFlag", "(Ljava/lang/String;)Z", &[JValue::Object(&n)])?.z()
+    })
+    .unwrap_or(false)
+}
+
 /// The current track and state for the media session and its notification.
 pub fn update_playback(title: &str, artist: &str, album: &str, position_ms: u64, duration_ms: u64, playing: bool) -> bool {
     with_activity("updatePlayback", |env, act| {

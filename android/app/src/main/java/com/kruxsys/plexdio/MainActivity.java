@@ -123,6 +123,12 @@ public class MainActivity extends NativeActivity {
         return i == null ? null : i.getStringExtra(name);
     }
 
+    /** A boolean extra of the launch intent (e.g. plexdio_profile for frame timings). */
+    public boolean launchFlag(String name) {
+        Intent i = getIntent();
+        return i != null && i.getBooleanExtra(name, false);
+    }
+
     /** The engine's state for the media session and its notification. */
     public void updatePlayback(String title, String artist, String album, long positionMs, long durationMs, boolean playing) {
         runOnUiThread(() -> {
