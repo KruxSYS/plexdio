@@ -14,8 +14,8 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 - **Android draws with OpenGL ES** (egui_glow). The CPU rasteriser remains as an automatic
   fallback and can be forced with `--ez plexdio_cpu true`.
-- **The CPU path is faster.** On the test emulator, scrolling the album grid went from 62 to 43 ms
-  per frame and the track list from 49 to 35 ms. The changes:
+- **The CPU path is faster.** On the test emulator, scrolling the album grid went from 62 to
+  43–48 ms per frame and the track list from 49 to 35–36 ms. The changes:
   - a direct window buffer instead of a new 10 MB buffer and a per-pixel swizzle each frame;
   - the per-frame crates built at opt-level 3;
   - no primitive cache while scrolling;
@@ -29,7 +29,8 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ### Added
 
-- `--ez plexdio_profile true` launch extra: frame and lifecycle timings in logcat.
+- `--ez plexdio_profile true` launch extra: frame and lifecycle timings in logcat. Resume-to-first-frame is broken down
+  into surface creation, first UI pass, first render and swap.
 - `tools/android-perf.sh`: scripted scroll, idle, Home, app switch, Back and swipe-away runs.
 
 ### Fixed

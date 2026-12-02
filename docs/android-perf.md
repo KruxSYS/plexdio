@@ -71,6 +71,11 @@ and frames per second while scrolling.
 | + primitive cache off (CPU path as committed) | 42.7 | 59 | 43 | 23.4 | 35.3 | 53 | 7 | 28.2 |
 | **Final, CPU fallback** (`--ez plexdio_cpu true`) | 43.6 | 70 | 76 | 22.9 | 36.5 | 55 | 20 | 27.3 |
 | **Final, OpenGL ES (default)** | 48.0 | 79 | 177 | 20.8 | 44.9 | 70 | 177 | 22.2 |
+| Re-run after the resume/artwork review, CPU (no code change on this path) | 47.6 | 78 | 147 | 21.0 | 35.9 | 79 | 14 | 27.8 |
+| Re-run after the resume/artwork review, GL | 46.6 | 68 | 96 | 21.4 | 45.3 | 61 | 66 | 22.0 |
+
+Run-to-run noise on this emulator is about ±4 ms per frame. The CPU Albums figure has measured
+42.7, 43.6 and 47.6 ms with the same code.
 
 Notes on the last two rows:
 - The final CPU run overlapped a Linux release build on the same host, so it is a little noisier
@@ -164,13 +169,60 @@ The tap coordinates in the script are for a 1080×2400 portrait screen. `LIB_TAB
 | No frame over 50 ms | **Not met.** Worst frame went from 143 to 59–70 ms (Albums) and from 88 to 53–55 ms (Tracks). Frames over 50 ms went from 153 to 43–76 (Albums) and from 115 to 7–20 (Tracks). |
 | ≥ 30 fps while scrolling | **Not met** on this emulator: 23 fps (Albums), 27–28 fps (Tracks), up from 14.6 / 18.3. Tracks is capped by the SwiftShader compositor at about 28–30 fps, whatever the app does. |
 | Idle ≈ 0 fps | Met: 0 frames in 20 s. While music plays, the mini bar draws once a second. |
-| Resume → first frame < 300 ms | Met on the CPU path: 62–114 ms. **Not met on GL** on this emulator: 45–361 ms. Over 300 ms twice (329 ms, and 361 ms in the last smoke run). Re-creating a SwiftShader EGL surface is slow. |
+| Resume → first frame < 300 ms | Met on the CPU path: 62–114 ms. **Not reliably met on GL** on this emulator: 45–361 ms over all runs. 20 of the 21 runs were under 300 ms (see "GL resume breakdown"); 329 ms and 361 ms came from earlier runs. The time goes into SwiftShader's first draw into the new EGL surface. |
 | No ANR / input dispatching time-outs | Met in every run. |
 | Audio keeps playing through Home / switch / Back | Met. The media session stays PLAYING and the position advances. |
 | Exit: `on_exit` within 1 s, no ANR | Met: `on_exit` takes 0.5–1.3 ms, and onDestroy is released after 6–158 ms. |
 
 The emulator is not representative of a phone for the first three rows: its GPU and its
 compositor run on the host CPU. The real-device recipe above measures the same thing on a phone.
+
+## GL resume breakdown
+
+The `resume to first frame` line now breaks the time down:
+- window + EGL surface creation;
+- the wait for the first frame;
+- the first frame's ui, tessellate, render and present/swap.
+
+Code check:
+- `suspended()` calls only `Gl::detach`, which makes the context not-current and drops the EGL
+  surface.
+- The EGLDisplay, EGLContext, glow context and egui_glow Painter, with its font atlas and
+  textures, stay inside the saved `Renderer::Gl`.
+- `resumed()` calls only `Gl::attach`: `eglCreateWindowSurface`, make-current and the swap
+  interval.
+- `Gl::new` runs only when there is no saved renderer. The atlas is re-sent only after a GL
+  failure.
+
+So nothing is rebuilt needlessly.
+
+The texture uploads still pending at the first frame after resume are small: 44–96k px in total.
+The cost is the **first draw into the new surface**: the emulator's ANGLE on Vulkan SwiftShader
+builds its swapchain on the host CPU. Pre-creating or pre-warming the surface would only move that
+time into "surface create", which is still counted from `resumed()`, so no fix was made. On a real
+GPU this step should take a few milliseconds, but that has not been measured.
+
+All 10 Home → reopen and 10 app-switch → back runs of the final code (GL). "First render" is the
+first draw into the new surface.
+
+| Run | Total (ms) | Surface create | Wait | First ui | First render | Swap |
+|---|---|---|---|---|---|---|
+| Home 1 | 173.6 | 17.7 | 0.3 | 2.8 | 126.4 | 26.1 |
+| Home 2 | 226.3 | 21.2 | 0.7 | 1.2 | 170.0 | 32.9 |
+| Home 3 | 112.2 | 17.7 | 1.5 | 1.0 | 50.0 | 41.8 |
+| Home 4 | 75.7 | 17.4 | 0.2 | 1.3 | 31.4 | 25.2 |
+| Home 5 | 131.5 | 17.5 | 0.2 | 0.9 | 86.7 | 26.1 |
+| Switch 1 | 256.2 | 16.2 | 0.6 | 2.2 | 157.5 | 79.5 |
+| Switch 2 | 292.9 | 29.4 | 0.8 | 1.2 | 199.2 | 62.0 |
+| Switch 3 | 238.2 | 23.1 | 0.3 | 0.8 | 203.5 | 10.4 |
+| Switch 4 | 201.3 | 17.2 | 0.9 | 1.2 | 132.2 | 49.2 |
+| Switch 5 | 238.6 | 35.1 | 0.2 | 0.8 | 188.3 | 14.0 |
+
+An earlier run of the same instrumentation build gave totals of:
+- Home: 151, 128, 163, 156 and 209 ms;
+- Switch: 270, 248, 275, 348 and 274 ms.
+
+Its first render took 92–257 ms. The media session stayed PLAYING in every background check.
 
 ## Idle
 
@@ -291,6 +343,7 @@ All measured on the same emulator:
 | Damage-only present (copy only changed rows; `ANativeWindow_lock` with a dirty rectangle) | Worse: lock wait 18–33 ms. Android copies the unchanged area back from the previous buffer inside the lock, which costs more than the copy it saves. |
 | Skipping the frame clear when egui's first shape covers the screen | No effect. The app's first shape is not a full-screen rectangle, so the 1.7 ms clear stays. |
 | Reduced render resolution (compositor upscaling) | Not done. Text and art would be softer, which is a product decision. It could be offered as an opt-in setting. |
+| Smaller artwork textures for the CPU album grid | Not applicable, so no change. Artwork is already decoded and resized off the UI thread to its size bucket (`cache/images.rs` `decode`: 64/200/400 px). On a 411 dp phone the grid's art is drawn at about 164 dp ≈ 431 px from a 400 px texture (slightly magnified), and track thumbnails at about 115 px from a 200 px texture (within 2×). The rasteriser's cost follows the pixels it fills, not the texture size. Both lists are virtualised (`show_rows`; a constant 22–24 primitives per frame while scrolling). |
 
 ## Screenshots
 

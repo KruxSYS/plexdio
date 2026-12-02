@@ -7,6 +7,8 @@
 # http://10.250.136.3:32501 for `mockplex --bind 0.0.0.0 --port 32501 --synthetic 3000`), and a
 # signed-in session (the first launch against mockplex signs in on its own).
 # Scenarios (default: all): albums tracks idle idleplay home switch back swipe
+# Environment: ANDROID_SERIAL (device), PLEX_URL, EXTRA_ARGS (extra `am start` flags, e.g.
+# "--ez plexdio_cpu true"), RESUME_RUNS (home/switch repetitions, default 3).
 # Each writes OUTDIR/<scenario>.log (logcat: Plexdio, ActivityManager, Choreographer) and the
 # summary lines go to OUTDIR/summary.txt.
 #
