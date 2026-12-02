@@ -2057,6 +2057,7 @@ dependencies = [
  "jni 0.21.1",
  "log",
  "mockplex",
+ "ndk 0.9.0",
  "ndk-context",
  "raw-window-handle",
  "rayon",

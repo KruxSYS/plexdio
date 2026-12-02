@@ -37,7 +37,7 @@ log() { echo "$*" | tee -a "$OUT/summary.txt"; }
 start_app() { # cold start with profiling
   "${A[@]}" shell am force-stop $PKG
   "${A[@]}" logcat -c
-  "${A[@]}" shell am start -n $ACT --es plex_tv_url "$PLEX_URL" --ez plexdio_profile true >/dev/null
+  "${A[@]}" shell am start -n $ACT --es plex_tv_url "$PLEX_URL" --ez plexdio_profile true ${EXTRA_ARGS:-} >/dev/null
   sleep "${1:-6}"
 }
 

@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod layout;
 pub mod retrovis;
 pub mod runner;
+pub mod surface;
 pub mod theme;
 pub mod titlebar;
 pub mod views;

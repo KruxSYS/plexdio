@@ -3179,9 +3179,9 @@ impl PlexdioApp {
         if save {
             self.save_config();
         }
-        if let Some(err) = &st.error {
-            ui.ctx().request_repaint();
-            let _ = err;
+        if st.error.is_some() {
+            // Not every frame: the engine's events wake the UI when the state changes.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         if st.state == PlayState::Playing {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
@@ -4486,7 +4486,8 @@ impl UiApp for PlexdioApp {
             self.vis.update(scope.as_ref(), playing, ui.input(|i| i.time));
             // 30 frames a second only while there is something to animate.
             let minimized = ui.input(|i| i.viewport().minimized == Some(true));
-            if (playing || self.vis.moving()) && !minimized {
+            // The touch layout does not draw this visualiser (only the Now playing page's own).
+            if (playing || self.vis.moving()) && !minimized && !crate::ui::layout::is_touch(ui.ctx()) {
                 ui.ctx().request_repaint_after(Duration::from_millis(33));
             }
         }

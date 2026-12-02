@@ -11,7 +11,7 @@
 //! into a busy loop.
 
 use egui::ViewportId;
-use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use egui_software_backend::{BufferMutRef, EguiSoftwareRender};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -182,7 +182,7 @@ const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 
 struct Gfx {
     window: Rc<Window>,
-    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    surface: super::surface::Surface,
     state: egui_winit::State,
     renderer: EguiSoftwareRender,
     viewport_info: egui::ViewportInfo,
@@ -409,6 +409,8 @@ struct Profile {
     direct_render: f64,
     video: f64,
     present: f64,
+    /// Part of `present` spent waiting for a window buffer (Android).
+    lock: f64,
 }
 
 impl Profile {
@@ -417,7 +419,7 @@ impl Profile {
         if since.elapsed() >= PROFILE_EVERY && self.frames > 0 {
             let n = self.frames as f64;
             log::info!(
-                "frame profile: {:.1} fps; per frame total {:.2} ms (max {:.1}, {} over 50 ms), ui {:.2}, tessellate {:.2}, fill {:.2}, egui render {:.2} ({} shapes), video {:.2}, present {:.2}",
+                "frame profile: {:.1} fps; per frame total {:.2} ms (max {:.1}, {} over 50 ms), ui {:.2}, tessellate {:.2}, fill {:.2}, egui render {:.2} ({} shapes), video {:.2}, present {:.2} (lock {:.2})",
                 n / since.elapsed().as_secs_f64(),
                 (self.ui + self.tess + self.fill + self.render + self.video + self.present) / n,
                 self.max,
@@ -428,7 +430,8 @@ impl Profile {
                 self.render / n,
                 self.prims / self.frames as usize,
                 self.video / n,
-                self.present / n
+                self.present / n,
+                self.lock / n
             );
             if self.direct_frames > 0 {
                 let d = self.direct_frames as f64;
@@ -458,9 +461,7 @@ impl<A: UiApp> Runner<A> {
             .map_err(|e| format!("cannot create window: {e}"))?;
         crate::win::apply_window_icons(&window);
         let window = Rc::new(window);
-        let context = softbuffer::Context::new(window.clone()).map_err(|e| format!("softbuffer context: {e}"))?;
-        let surface =
-            softbuffer::Surface::new(&context, window.clone()).map_err(|e| format!("softbuffer surface: {e}"))?;
+        let surface = super::surface::Surface::new(&window)?;
         let state = egui_winit::State::new(
             self.ctx.clone(),
             ViewportId::ROOT,
@@ -472,7 +473,15 @@ impl<A: UiApp> Runner<A> {
         let mut viewport_info = egui::ViewportInfo::default();
         egui_winit::update_viewport_info(&mut viewport_info, &self.ctx, &window, true);
         // Back from the background (Android): the kept renderer still has the font atlas.
-        let renderer = self.saved_renderer.take().unwrap_or_else(|| EguiSoftwareRender::new(ColorFieldOrder::Bgra));
+        let renderer = self.saved_renderer.take().unwrap_or_else(|| {
+            let r = EguiSoftwareRender::new(super::surface::ORDER);
+            // The primitive cache re-rasterises every moved primitive into its own buffer and
+            // composites twice; while scrolling everything moves, and drawing straight into the
+            // frame measured 16 % faster on the emulator (docs/android-perf.md).
+            #[cfg(target_os = "android")]
+            let r = r.with_caching(false);
+            r
+        });
         Ok(Gfx { window, surface, state, renderer, viewport_info })
     }
 
@@ -575,47 +584,52 @@ impl<A: UiApp> Runner<A> {
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let tess_ms = ms(t_tess);
         if let Err(e) = gfx.surface.resize(w, h) {
-            log::error!("surface resize failed: {e}");
+            log::error!("{e}");
             return;
         }
-        let mut buffer = match gfx.surface.buffer_mut() {
-            Ok(b) => b,
+        let bg_px = super::surface::pixel(self.options.background);
+        let (mut fill_ms, mut video_ms, mut render_ms) = (0.0, 0.0, 0.0);
+        let (mut direct, mut drawn) = (false, false);
+        let video = self.app.video();
+        let pending = &self.pending_textures;
+        let renderer = &mut gfx.renderer;
+        let ppp = full_output.pixels_per_point;
+        let (bw, bh) = (w.get() as usize, h.get() as usize);
+        let shown = gfx.surface.frame(|buffer| {
+            let t_fill = Instant::now();
+            buffer.fill(bg_px);
+            fill_ms = ms(t_fill);
+            // The app's video goes in first; egui's layer is blended over it (only its occupied tiles).
+            let t_video = Instant::now();
+            if let Some(v) = video {
+                direct = true;
+                let r = v.rect;
+                let rect = ((r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
+                blit_video(buffer, bw, bh, v, rect);
+                super::surface::video_to_frame_order(buffer, bw, bh, rect);
+            }
+            video_ms = ms(t_video);
+            let t_render = Instant::now();
+            // SAFETY: [u32] and [[u8; 4]] have the same size and alignment requirements are relaxed.
+            let bytes: &mut [[u8; 4]] =
+                unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<[u8; 4]>(), buffer.len()) };
+            let mut target = BufferMutRef::new(bytes, bw, bh);
+            renderer.render(&mut target, &primitives, pending, ppp);
+            render_ms = ms(t_render);
+            drawn = true;
+        });
+        // The renderer applies the deltas by reference; epaint panics if they are dropped unapplied.
+        // Without a frame to draw into they wait for the next one.
+        if drawn {
+            self.pending_textures.clear();
+        }
+        let present_ms = match shown {
+            Ok(t) => t,
             Err(e) => {
-                log::error!("surface buffer unavailable: {e}");
+                log::error!("{e}");
                 return;
             }
         };
-        let bg = self.options.background;
-        let bg_px = u32::from_be_bytes([0, bg.r(), bg.g(), bg.b()]);
-        let t_fill = Instant::now();
-        buffer.fill(bg_px);
-        let fill_ms = ms(t_fill);
-        // The app's video goes in first; egui's layer is blended over it (only its occupied tiles).
-        let t_video = Instant::now();
-        let mut direct = false;
-        if let Some(v) = self.app.video() {
-            direct = true;
-            let ppp = full_output.pixels_per_point;
-            let r = v.rect;
-            let rect = ((r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
-            blit_video(&mut buffer, w.get() as usize, h.get() as usize, v, rect);
-        }
-        let video_ms = ms(t_video);
-        let t_render = Instant::now();
-        // softbuffer pixels are 0x00RRGGBB u32s, i.e. bytes B,G,R,0 in memory (little endian).
-        let px: &mut [u32] = &mut buffer;
-        // SAFETY: [u32] and [[u8; 4]] have the same size and alignment requirements are relaxed.
-        let bytes: &mut [[u8; 4]] =
-            unsafe { std::slice::from_raw_parts_mut(px.as_mut_ptr().cast::<[u8; 4]>(), px.len()) };
-        let mut target = BufferMutRef::new(bytes, w.get() as usize, h.get() as usize);
-        gfx.renderer.render(&mut target, &primitives, &self.pending_textures, full_output.pixels_per_point);
-        let render_ms = ms(t_render);
-        // The renderer applies the deltas by reference; epaint panics if they are dropped unapplied.
-        self.pending_textures.clear();
-        let t_present = Instant::now();
-        if let Err(e) = buffer.present() {
-            log::error!("present failed: {e}");
-        }
         if let Some(p) = &mut self.profile {
             p.frames += 1;
             p.ui += ui_ms;
@@ -629,8 +643,8 @@ impl<A: UiApp> Runner<A> {
                 p.direct_ui += ui_ms;
             }
             p.video += video_ms;
-            let present_ms = ms(t_present);
             p.present += present_ms;
+            p.lock += gfx.surface.lock_ms;
             let total = ui_ms + tess_ms + fill_ms + video_ms + render_ms + present_ms;
             p.max = p.max.max(total);
             if total > 50.0 {

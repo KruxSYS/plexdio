@@ -9,6 +9,8 @@ use super::icons::{self, Icon};
 
 /// Maximum textures kept alive (each is at most 400x400 RGBA).
 const MAX_TEXTURES: usize = 96;
+/// Decoded images turned into textures per frame (see `begin_frame`).
+const MAX_UPLOADS_PER_FRAME: usize = 4;
 
 pub struct ArtCache {
     pub svc: ImageService,
@@ -86,7 +88,13 @@ impl ArtCache {
     pub fn begin_frame(&mut self, ctx: &egui::Context) {
         self.frame += 1;
         self.now = ctx.input(|i| i.time);
-        for (key, res) in self.svc.drain() {
+        // A fling through a grid finishes dozens of decodes at once; uploading them all in one
+        // frame stalls it. A few per frame, the rest on the frames right after.
+        let ready = self.svc.drain_up_to(MAX_UPLOADS_PER_FRAME);
+        if ready.len() == MAX_UPLOADS_PER_FRAME {
+            ctx.request_repaint();
+        }
+        for (key, res) in ready {
             self.pending.remove(&key);
             match res {
                 Ok(img) => {

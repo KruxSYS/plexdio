@@ -135,6 +135,11 @@ impl ImageService {
         self.results.try_iter().collect()
     }
 
+    /// At most `n` finished images; the rest stay queued for the next call.
+    pub fn drain_up_to(&self, n: usize) -> Vec<ArtResult> {
+        self.results.try_iter().take(n).collect()
+    }
+
     pub fn dir(&self) -> &Path {
         &self.shared.dir
     }

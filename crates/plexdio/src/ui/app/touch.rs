@@ -313,7 +313,9 @@ impl PlexdioApp {
         });
         self.sheet_cmds(ui, &st, track.id, cmds);
         if st.state == PlayState::Playing {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            // The bar's progress line moves a pixel or two a second: repaint as the next
+            // second starts, not four times a second (each frame is a full software render).
+            ui.ctx().request_repaint_after(next_second(st.position_ms));
         }
     }
 
@@ -589,5 +591,22 @@ fn audit_overlay(ctx: &egui::Context) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("touch-audit")));
     for s in &small {
         painter.rect_stroke(s.rect, 0.0, egui::Stroke::new(2.0, theme::ERROR), egui::StrokeKind::Inside);
+    }
+}
+
+/// How long until the playback position reaches its next whole second (a little after it).
+fn next_second(position_ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(1000 - position_ms % 1000 + 20)
+}
+
+#[cfg(test)]
+mod repaint_tests {
+    use super::next_second;
+
+    #[test]
+    fn the_mini_bar_repaints_once_a_second_on_the_second() {
+        assert_eq!(next_second(0).as_millis(), 1020);
+        assert_eq!(next_second(12_250).as_millis(), 770);
+        assert_eq!(next_second(999).as_millis(), 21);
     }
 }
