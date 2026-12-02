@@ -54,6 +54,8 @@ pub fn run(app: AndroidApp) {
         viewport: egui::ViewportBuilder::default().with_title("Plexdio"),
         background: crate::ui::theme::BG,
         profile,
+        // `--ez plexdio_cpu true`: the CPU rasteriser instead of OpenGL ES (A/B comparisons).
+        force_cpu: launch_flag("plexdio_cpu"),
         android_app: Some(app),
     };
     let ctx = egui::Context::default();

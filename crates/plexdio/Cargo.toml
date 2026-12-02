@@ -59,6 +59,9 @@ jni = "0.21"
 ndk-context = "0.1"
 # The window buffer, written directly (ui/surface.rs).
 ndk = { version = "0.9", default-features = false }
+# GPU rendering through OpenGL ES (ui/gl.rs), with the CPU path as fallback.
+egui_glow = { version = "0.37", default-features = false }
+glutin = { version = "0.32", default-features = false, features = ["egl"] }
 
 # Audio output: WASAPI on Windows, ALSA on Linux, Oboe (AAudio/OpenSL ES) on Android. One cpal
 # version everywhere: a newer one would pull a second alsa-sys, and Cargo allows only one crate

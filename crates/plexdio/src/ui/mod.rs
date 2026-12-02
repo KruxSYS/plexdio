@@ -9,6 +9,8 @@ pub mod layout;
 pub mod retrovis;
 pub mod runner;
 pub mod surface;
+#[cfg(target_os = "android")]
+pub mod gl;
 pub mod theme;
 pub mod titlebar;
 pub mod views;

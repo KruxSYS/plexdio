@@ -88,6 +88,9 @@ fn main() {
         // The desktop binary is not built for Android (the app is `plexdio-android`'s
         // NativeActivity); this field only lets `cargo clippy --workspace` check the target.
         #[cfg(target_os = "android")]
+        #[cfg(target_os = "android")]
+        force_cpu: false,
+        #[cfg(target_os = "android")]
         android_app: None,
     };
     let ctx = egui::Context::default();

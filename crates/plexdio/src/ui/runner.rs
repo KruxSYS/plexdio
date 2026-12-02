@@ -1,4 +1,4 @@
-//! Minimal winit + egui runner with a CPU (software) renderer.
+//! Minimal winit + egui runner with a CPU (software) renderer (and OpenGL ES on Android).
 //!
 //! Why not eframe/OpenGL: many real Windows machines (VMs, RDP sessions, boxes without a GPU
 //! driver) only expose the GDI OpenGL 1.1 implementation, and egui's GL backend needs 2.0+.
@@ -174,6 +174,9 @@ pub struct RunnerOptions {
     /// Log frame and lifecycle timings (as with `PLEXDIO_PROFILE`; Android has no env vars, so
     /// it passes the `plexdio_profile` launch extra here).
     pub profile: bool,
+    /// Android: draw on the CPU even where OpenGL ES works (`--ez plexdio_cpu true`).
+    #[cfg(target_os = "android")]
+    pub force_cpu: bool,
     /// The activity the event loop runs in.
     #[cfg(target_os = "android")]
     pub android_app: Option<winit::platform::android::activity::AndroidApp>,
@@ -184,11 +187,20 @@ pub struct RunnerOptions {
 #[cfg(target_os = "android")]
 const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 
+/// What draws egui's shapes: the CPU rasteriser (desktop; Android fallback) or OpenGL ES
+/// (Android). Kept across Android's background phases: it holds the fonts and textures.
+enum Renderer {
+    Cpu(Box<EguiSoftwareRender>),
+    #[cfg(target_os = "android")]
+    Gl(Box<super::gl::Gl>),
+}
+
 struct Gfx {
     window: Rc<Window>,
-    surface: super::surface::Surface,
+    /// The CPU renderer's frame (none with OpenGL).
+    surface: Option<super::surface::Surface>,
     state: egui_winit::State,
-    renderer: EguiSoftwareRender,
+    renderer: Renderer,
     viewport_info: egui::ViewportInfo,
 }
 
@@ -215,7 +227,7 @@ struct Runner<A: UiApp> {
     pending_textures: egui::TexturesDelta,
     /// The renderer (it holds the font atlas) kept while Android has taken the window away.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    saved_renderer: Option<EguiSoftwareRender>,
+    saved_renderer: Option<Renderer>,
     /// Android: when the last background frame ran, and the last window size in points.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     background_at: Option<Instant>,
@@ -465,7 +477,6 @@ impl<A: UiApp> Runner<A> {
             .map_err(|e| format!("cannot create window: {e}"))?;
         crate::win::apply_window_icons(&window);
         let window = Rc::new(window);
-        let surface = super::surface::Surface::new(&window)?;
         let state = egui_winit::State::new(
             self.ctx.clone(),
             ViewportId::ROOT,
@@ -477,16 +488,44 @@ impl<A: UiApp> Runner<A> {
         let mut viewport_info = egui::ViewportInfo::default();
         egui_winit::update_viewport_info(&mut viewport_info, &self.ctx, &window, true);
         // Back from the background (Android): the kept renderer still has the font atlas.
-        let renderer = self.saved_renderer.take().unwrap_or_else(|| {
-            let r = EguiSoftwareRender::new(super::surface::ORDER);
-            // The primitive cache re-rasterises every moved primitive into its own buffer and
-            // composites twice; while scrolling everything moves, and drawing straight into the
-            // frame measured 16 % faster on the emulator (docs/android-perf.md).
+        let renderer = match self.saved_renderer.take() {
             #[cfg(target_os = "android")]
-            let r = r.with_caching(false);
-            r
-        });
+            Some(Renderer::Gl(mut gl)) => {
+                gl.attach(&window)?;
+                Renderer::Gl(gl)
+            }
+            Some(r) => r,
+            None => self.new_renderer(&window),
+        };
+        let surface = match renderer {
+            Renderer::Cpu(_) => Some(super::surface::Surface::new(&window)?),
+            #[cfg(target_os = "android")]
+            Renderer::Gl(_) => None,
+        };
         Ok(Gfx { window, surface, state, renderer, viewport_info })
+    }
+
+    /// OpenGL ES on Android unless the CPU path is forced or GL cannot start; the CPU
+    /// rasteriser everywhere else.
+    fn new_renderer(&self, window: &Window) -> Renderer {
+        #[cfg(target_os = "android")]
+        if !self.options.force_cpu {
+            match super::gl::Gl::new(window) {
+                Ok(gl) => return Renderer::Gl(Box::new(gl)),
+                Err(e) => log::warn!("OpenGL ES unavailable ({e}); drawing on the CPU"),
+            }
+        }
+        let _ = window;
+        let r = EguiSoftwareRender::new(super::surface::ORDER);
+        // The primitive cache re-rasterises every moved primitive into its own buffer and
+        // composites twice; while scrolling everything moves, and drawing straight into the
+        // frame measured 16 % faster on the emulator (docs/android-perf.md).
+        #[cfg(target_os = "android")]
+        let r = {
+            log::info!("renderer: CPU");
+            r.with_caching(false)
+        };
+        Renderer::Cpu(Box::new(r))
     }
 
     /// One app frame without a window (Android in the background): nothing is drawn; texture
@@ -587,52 +626,71 @@ impl<A: UiApp> Runner<A> {
         let t_tess = Instant::now();
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let tess_ms = ms(t_tess);
-        if let Err(e) = gfx.surface.resize(w, h) {
-            log::error!("{e}");
-            return;
-        }
-        let bg_px = super::surface::pixel(self.options.background);
-        let (mut fill_ms, mut video_ms, mut render_ms) = (0.0, 0.0, 0.0);
-        let (mut direct, mut drawn) = (false, false);
-        let video = self.app.video();
-        let pending = &self.pending_textures;
-        let renderer = &mut gfx.renderer;
         let ppp = full_output.pixels_per_point;
-        let (bw, bh) = (w.get() as usize, h.get() as usize);
-        let shown = gfx.surface.frame(|buffer| {
-            let t_fill = Instant::now();
-            buffer.fill(bg_px);
-            fill_ms = ms(t_fill);
-            // The app's video goes in first; egui's layer is blended over it (only its occupied tiles).
-            let t_video = Instant::now();
-            if let Some(v) = video {
-                direct = true;
-                let r = v.rect;
-                let rect = ((r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
-                blit_video(buffer, bw, bh, v, rect);
-                super::surface::video_to_frame_order(buffer, bw, bh, rect);
+        let video = self.app.video();
+        let direct = video.is_some();
+        let (mut fill_ms, mut video_ms) = (0.0, 0.0);
+        let (render_ms, present_ms, lock_ms) = match (&mut gfx.renderer, gfx.surface.as_mut()) {
+            (Renderer::Cpu(renderer), Some(surface)) => {
+                if let Err(e) = surface.resize(w, h) {
+                    log::error!("{e}");
+                    return;
+                }
+                let bg_px = super::surface::pixel(self.options.background);
+                let mut render_ms = 0.0;
+                let mut drawn = false;
+                let pending = &self.pending_textures;
+                let (bw, bh) = (w.get() as usize, h.get() as usize);
+                let shown = surface.frame(|buffer| {
+                    let t_fill = Instant::now();
+                    buffer.fill(bg_px);
+                    fill_ms = ms(t_fill);
+                    // The app's video goes in first; egui's layer is blended over it (only its occupied tiles).
+                    let t_video = Instant::now();
+                    if let Some(v) = video {
+                        let r = v.rect;
+                        let rect = ((r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
+                        blit_video(buffer, bw, bh, v, rect);
+                        super::surface::video_to_frame_order(buffer, bw, bh, rect);
+                    }
+                    video_ms = ms(t_video);
+                    let t_render = Instant::now();
+                    // SAFETY: [u32] and [[u8; 4]] have the same size and alignment requirements are relaxed.
+                    let bytes: &mut [[u8; 4]] =
+                        unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<[u8; 4]>(), buffer.len()) };
+                    let mut target = BufferMutRef::new(bytes, bw, bh);
+                    renderer.render(&mut target, &primitives, pending, ppp);
+                    render_ms = ms(t_render);
+                    drawn = true;
+                });
+                // The renderer applies the deltas by reference; epaint panics if they are dropped
+                // unapplied. Without a frame to draw into they wait for the next one.
+                if drawn {
+                    self.pending_textures.clear();
+                }
+                match shown {
+                    Ok(t) => (render_ms, t, surface.lock_ms),
+                    Err(e) => {
+                        log::error!("{e}");
+                        return;
+                    }
+                }
             }
-            video_ms = ms(t_video);
-            let t_render = Instant::now();
-            // SAFETY: [u32] and [[u8; 4]] have the same size and alignment requirements are relaxed.
-            let bytes: &mut [[u8; 4]] =
-                unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<[u8; 4]>(), buffer.len()) };
-            let mut target = BufferMutRef::new(bytes, bw, bh);
-            renderer.render(&mut target, &primitives, pending, ppp);
-            render_ms = ms(t_render);
-            drawn = true;
-        });
-        // The renderer applies the deltas by reference; epaint panics if they are dropped unapplied.
-        // Without a frame to draw into they wait for the next one.
-        if drawn {
-            self.pending_textures.clear();
-        }
-        let present_ms = match shown {
-            Ok(t) => t,
-            Err(e) => {
-                log::error!("{e}");
-                return;
+            #[cfg(target_os = "android")]
+            (Renderer::Gl(gl), _) => {
+                let shown = gl.paint(w, h, ppp, self.options.background, video, &primitives, &mut self.pending_textures);
+                // The painter took the deltas it could use; the rest would refer to a frame
+                // that never showed.
+                self.pending_textures.clear();
+                match shown {
+                    Ok((render, present)) => (render, present, 0.0),
+                    Err(e) => {
+                        log::error!("{e}");
+                        return;
+                    }
+                }
             }
+            (Renderer::Cpu(_), None) => return,
         };
         if let Some(p) = &mut self.profile {
             p.frames += 1;
@@ -648,7 +706,7 @@ impl<A: UiApp> Runner<A> {
             }
             p.video += video_ms;
             p.present += present_ms;
-            p.lock += gfx.surface.lock_ms;
+            p.lock += lock_ms;
             let total = ui_ms + tess_ms + fill_ms + video_ms + render_ms + present_ms;
             p.max = p.max.max(total);
             if total > 50.0 {
@@ -688,7 +746,10 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         let t = Instant::now();
-        if let Some(gfx) = self.gfx.take() {
+        if let Some(mut gfx) = self.gfx.take() {
+            if let Renderer::Gl(gl) = &mut gfx.renderer {
+                gl.detach();
+            }
             self.saved_renderer = Some(gfx.renderer);
             self.app.on_suspend();
             log::info!("lifecycle: suspended, window released and session saved in {:.1} ms", ms(t));
