@@ -58,7 +58,19 @@ fn candidates_for(c: char) -> Vec<String> {
     files.iter().map(|f| format!("{dir}\\{f}")).collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+fn candidates_for(c: char) -> Vec<String> {
+    let files: &[&str] = if is_cjk(c) {
+        &["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSerifCJK-Regular.ttc", "/system/fonts/DroidSansFallback.ttf"]
+    } else if is_symbol(c) {
+        &["/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf", "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf", "/system/fonts/Roboto-Regular.ttf"]
+    } else {
+        &["/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf"]
+    };
+    files.iter().map(|f| f.to_string()).collect()
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn candidates_for(c: char) -> Vec<String> {
     let files: &[&str] = if is_cjk(c) {
         &[

@@ -1,0 +1,27 @@
+//! Android entry point. `android_main` is called by android-activity (NativeActivity) on its
+//! own thread; the `Java_…` functions are the `native` methods of
+//! `com.kruxsys.plexdio.NativeBridge` (android/app/src/main/java), kept in this crate so they are
+//! exported from the shared library the app loads.
+#![cfg(target_os = "android")]
+
+use jni::objects::JClass;
+use jni::sys::jint;
+use jni::JNIEnv;
+use plexdio::platform::android::{self, AndroidApp};
+
+#[no_mangle]
+fn android_main(app: AndroidApp) {
+    android::run(app);
+}
+
+/// System bars and keyboard over the window changed (physical pixels).
+#[no_mangle]
+pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onInsets(_env: JNIEnv, _class: JClass, left: jint, top: jint, right: jint, bottom: jint) {
+    android::set_insets_px(left, top, right, bottom);
+}
+
+/// The Back button or gesture (OnBackInvokedCallback; Android 16 no longer sends KEYCODE_BACK).
+#[no_mangle]
+pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onBack(_env: JNIEnv, _class: JClass) {
+    plexdio::ui::app::platform_back();
+}

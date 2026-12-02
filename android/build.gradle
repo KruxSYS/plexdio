@@ -1,0 +1,5 @@
+// Plexdio for Android: a NativeActivity shell around the Rust app (crates/plexdio-android).
+// Java only, no AndroidX or other libraries; the native library is built by `./build.sh android`.
+plugins {
+    id 'com.android.application' version '8.13.0' apply false
+}

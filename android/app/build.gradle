@@ -1,0 +1,67 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The app version: -PplexdioVersion from ./build.sh, else the workspace Cargo.toml.
+def plexdioVersion = project.findProperty('plexdioVersion') ?: {
+    def m = (rootProject.file('../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)
+    m.find() ? m.group(1) : '0.0.0'
+}()
+// 1.2.3 -> 10203 (each part below 100).
+def plexdioVersionCode = plexdioVersion.tokenize('.-')[0..2].collect { it.toInteger() }.inject(0) { acc, v -> acc * 100 + v }
+
+android {
+    namespace 'com.kruxsys.plexdio'
+    compileSdk 36
+    buildToolsVersion '36.1.0'
+
+    defaultConfig {
+        applicationId 'com.kruxsys.plexdio'
+        minSdk 26
+        targetSdk 36
+        versionCode plexdioVersionCode
+        versionName plexdioVersion
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    // Release signing from the environment (see README and .env.example); without it the
+    // release APK is signed with the local debug key (~/.android/debug.keystore).
+    signingConfigs {
+        release {
+            def ks = System.getenv('PLEXDIO_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('PLEXDIO_KEYSTORE_PASS')
+                keyAlias System.getenv('PLEXDIO_KEY_ALIAS')
+                keyPassword System.getenv('PLEXDIO_KEY_PASS') ?: System.getenv('PLEXDIO_KEYSTORE_PASS')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig System.getenv('PLEXDIO_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // Stored uncompressed and page-aligned in the APK, loaded straight from it.
+            useLegacyPackaging false
+        }
+    }
+
+    lint {
+        abortOnError true
+        // The native library is not built by Gradle; nothing to check there.
+        checkReleaseBuilds false
+    }
+}

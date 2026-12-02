@@ -93,7 +93,7 @@ pub fn action_for(mode: InstallMode) -> UpdateAction {
     match mode {
         InstallMode::Installed => UpdateAction::RunInstaller,
         InstallMode::Portable => UpdateAction::SwapExe,
-        InstallMode::Standalone | InstallMode::Custom => UpdateAction::OpenDownloadPage,
+        InstallMode::Standalone | InstallMode::Custom | InstallMode::Android => UpdateAction::OpenDownloadPage,
     }
 }
 

@@ -34,6 +34,8 @@ pub enum InstallMode {
     Standalone,
     /// `PLEXDIO_HOME` is set.
     Custom,
+    /// The Android app: config and cache in its private internal storage.
+    Android,
 }
 
 impl InstallMode {
@@ -43,6 +45,7 @@ impl InstallMode {
             InstallMode::Portable => "Portable",
             InstallMode::Standalone => "Standalone exe",
             InstallMode::Custom => "Custom data folder (PLEXDIO_HOME)",
+            InstallMode::Android => "Android app",
         }
     }
 }
@@ -84,6 +87,9 @@ pub fn exe_dir() -> Option<PathBuf> {
 /// The layout of this process. `PLEXDIO_HOME` is read on every call (tests set it); the marker
 /// lookup is done once.
 pub fn layout() -> Layout {
+    if let Some(base) = PLATFORM_BASE.get() {
+        return platform_layout(base);
+    }
     if let Some(h) = home_override() {
         return resolve(None, Some(h), None, None);
     }
@@ -110,6 +116,21 @@ pub fn migrate_legacy_dirs() {
             let _ = std::fs::rename(&old, &new);
         }
     }
+}
+
+/// Data folder handed over by the platform (Android: the app's `filesDir`).
+static PLATFORM_BASE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Put config and cache under `base` (Android's private internal storage: no storage
+/// permission, and the system never clears it while the app runs, unlike its cache folder,
+/// which would lose offline downloads). Call before anything opens files.
+pub fn set_platform_base(base: PathBuf) {
+    let _ = PLATFORM_BASE.set(base);
+}
+
+/// The layout under a platform data folder.
+pub fn platform_layout(base: &Path) -> Layout {
+    Layout { mode: InstallMode::Android, config: base.join("config"), cache: base.join("cache") }
 }
 
 fn home_override() -> Option<PathBuf> {
@@ -161,6 +182,16 @@ pub fn dir_size(dir: &std::path::Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn android_keeps_everything_in_the_app_folder() {
+        let l = platform_layout(Path::new("/data/user/0/com.kruxsys.plexdio/files"));
+        assert_eq!(l.mode, InstallMode::Android);
+        assert_eq!(l.config, Path::new("/data/user/0/com.kruxsys.plexdio/files/config"));
+        assert_eq!(l.cache, Path::new("/data/user/0/com.kruxsys.plexdio/files/cache"));
+        assert_eq!(InstallMode::Android.label(), "Android app");
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {

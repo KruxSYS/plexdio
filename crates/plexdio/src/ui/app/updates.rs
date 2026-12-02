@@ -388,6 +388,7 @@ impl PlexdioApp {
             InstallMode::Installed => "Installed for this user; settings are in your Windows profile".into(),
             InstallMode::Standalone => "Not installed: updates are downloaded from the website".into(),
             InstallMode::Custom => crate::paths::config_dir().display().to_string(),
+            InstallMode::Android => "Settings and caches are in the app's private storage".into(),
         };
         setting_row(ui, "Mode", Some(&where_text), |ui| {
             ui.label(RichText::new(mode.label()).color(theme::TEXT_SOFT));

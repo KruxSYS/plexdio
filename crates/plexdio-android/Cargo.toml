@@ -1,0 +1,17 @@
+[package]
+name = "plexdio-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Android entry point of Plexdio: android_main and the JNI exports for the Java side"
+publish = false
+
+# The shared library the Android app loads (android:value="plexdio_android" in the manifest).
+# Built by `./build.sh android` with cargo-ndk; empty on every other target.
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+plexdio = { path = "../plexdio" }
+jni = "0.21"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/plexdio", "crates/mockplex"]
+members = ["crates/plexdio", "crates/mockplex", "crates/plexdio-android"]
 default-members = ["crates/plexdio", "crates/mockplex"]
 
 [workspace.package]

@@ -153,11 +153,13 @@ pub enum RunnerEvent {
     Wake,
 }
 
-static WAKE: std::sync::OnceLock<EventLoopProxy<RunnerEvent>> = std::sync::OnceLock::new();
+/// The running event loop's proxy (replaced per run: Android can start the app again in the
+/// same process).
+static WAKE: Mutex<Option<EventLoopProxy<RunnerEvent>>> = Mutex::new(None);
 
 /// Ask for a frame from another thread. Used by the tray thread, which has no egui context.
 pub fn wake() {
-    if let Some(proxy) = WAKE.get() {
+    if let Some(proxy) = WAKE.lock().ok().and_then(|p| p.clone()) {
         let _ = proxy.send_event(RunnerEvent::Wake);
     }
 }
@@ -165,7 +167,15 @@ pub fn wake() {
 pub struct RunnerOptions {
     pub viewport: egui::ViewportBuilder,
     pub background: egui::Color32,
+    /// The activity the event loop runs in.
+    #[cfg(target_os = "android")]
+    pub android_app: Option<winit::platform::android::activity::AndroidApp>,
 }
+
+/// While the Android app is in the background (no window), the app still runs a frame this
+/// often, so playback reporting, scrobbles and autoplay keep going.
+#[cfg(target_os = "android")]
+const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 
 struct Gfx {
     window: Rc<Window>,
@@ -173,10 +183,6 @@ struct Gfx {
     state: egui_winit::State,
     renderer: EguiSoftwareRender,
     viewport_info: egui::ViewportInfo,
-    /// Texture (font atlas) updates not yet handed to the renderer. Frames run while the window
-    /// is minimized or hidden still add glyphs to the atlas; dropping those deltas leaves holes
-    /// in the text after restore, so they are kept until the next frame that actually renders.
-    pending_textures: egui::TexturesDelta,
 }
 
 struct Runner<A: UiApp> {
@@ -193,6 +199,19 @@ struct Runner<A: UiApp> {
     last_screen_check: Instant,
     /// The window's current logical minimum client size (main window or mini-player).
     min_size: Option<(f64, f64)>,
+    /// Texture (font atlas) updates not yet handed to the renderer. Frames run while the window
+    /// is minimized, hidden or (Android) gone still add glyphs to the atlas; dropping those
+    /// deltas leaves holes in the text after restore, so they are kept until the next frame that
+    /// actually renders.
+    pending_textures: egui::TexturesDelta,
+    /// The renderer (it holds the font atlas) kept while Android has taken the window away.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    saved_renderer: Option<EguiSoftwareRender>,
+    /// Android: when the last background frame ran, and the last window size in points.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    background_at: Option<Instant>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    last_screen: Option<egui::Rect>,
 }
 
 /// How often the window is checked to still be reachable on a monitor. Windows does not
@@ -246,15 +265,21 @@ pub fn rescue_position(win: ScreenRect, grab_h: i32, monitors: &[ScreenRect], ne
 }
 
 pub fn run<A: UiApp + 'static>(
-    options: RunnerOptions,
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))] mut options: RunnerOptions,
     ctx: egui::Context,
     make_app: impl FnOnce(&egui::Context, EventLoopProxy<RunnerEvent>) -> A,
 ) -> Result<(), String> {
-    let event_loop = EventLoop::<RunnerEvent>::with_user_event()
-        .build()
-        .map_err(|e| format!("cannot create event loop: {e}"))?;
+    let mut builder = EventLoop::<RunnerEvent>::with_user_event();
+    #[cfg(target_os = "android")]
+    if let Some(app) = options.android_app.take() {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        builder.with_android_app(app);
+    }
+    let event_loop = builder.build().map_err(|e| format!("cannot create event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
-    let _ = WAKE.set(proxy.clone());
+    if let Ok(mut w) = WAKE.lock() {
+        *w = Some(proxy.clone());
+    }
 
     let next_repaint: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     {
@@ -290,6 +315,10 @@ pub fn run<A: UiApp + 'static>(
         profile: std::env::var_os("PLEXDIO_PROFILE").map(|_| Profile::default()),
         last_screen_check: Instant::now(),
         min_size: None,
+        pending_textures: egui::TexturesDelta::default(),
+        saved_renderer: None,
+        background_at: None,
+        last_screen: None,
     };
     runner.min_size = runner.options.viewport.min_inner_size.map(|v| (v.x as f64, v.y as f64));
     event_loop
@@ -426,14 +455,20 @@ impl<A: UiApp> Runner<A> {
         );
         let mut viewport_info = egui::ViewportInfo::default();
         egui_winit::update_viewport_info(&mut viewport_info, &self.ctx, &window, true);
-        Ok(Gfx {
-            window,
-            surface,
-            state,
-            renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
-            viewport_info,
-            pending_textures: egui::TexturesDelta::default(),
-        })
+        // Back from the background (Android): the kept renderer still has the font atlas.
+        let renderer = self.saved_renderer.take().unwrap_or_else(|| EguiSoftwareRender::new(ColorFieldOrder::Bgra));
+        Ok(Gfx { window, surface, state, renderer, viewport_info })
+    }
+
+    /// One app frame without a window (Android in the background): nothing is drawn; texture
+    /// updates are kept for the next real frame and window commands are dropped.
+    #[cfg(target_os = "android")]
+    fn background_frame(&mut self) {
+        let raw = egui::RawInput { screen_rect: self.last_screen, ..Default::default() };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(raw, |ui| app.ui(ui));
+        self.pending_textures.append(std::mem::take(&mut out.textures_delta));
+        let _ = self.app.take_window_cmds();
     }
 
     fn paint(&mut self, event_loop: &ActiveEventLoop) {
@@ -446,12 +481,19 @@ impl<A: UiApp> Runner<A> {
         egui_winit::update_viewport_info(&mut gfx.viewport_info, &self.ctx, &gfx.window, false);
         let mut raw_input = gfx.state.take_egui_input(&gfx.window);
         raw_input.viewports.insert(ViewportId::ROOT, gfx.viewport_info.clone());
+        #[cfg(target_os = "android")]
+        {
+            self.last_screen = raw_input.screen_rect;
+            // Status bar, navigation bar and keyboard, for the touch layout to keep clear of.
+            let ppp = gfx.window.scale_factor() as f32 * self.ctx.zoom_factor();
+            crate::ui::layout::set_insets(&self.ctx, crate::platform::android::insets(ppp));
+        }
 
         let app = &mut self.app;
         let t_ui = Instant::now();
         let mut full_output = self.ctx.run_ui(raw_input, |ui| app.ui(ui));
         let ui_ms = ms(t_ui);
-        gfx.pending_textures.append(std::mem::take(&mut full_output.textures_delta));
+        self.pending_textures.append(std::mem::take(&mut full_output.textures_delta));
 
         gfx.state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full_output.platform_output);
@@ -550,10 +592,10 @@ impl<A: UiApp> Runner<A> {
         let bytes: &mut [[u8; 4]] =
             unsafe { std::slice::from_raw_parts_mut(px.as_mut_ptr().cast::<[u8; 4]>(), px.len()) };
         let mut target = BufferMutRef::new(bytes, w.get() as usize, h.get() as usize);
-        gfx.renderer.render(&mut target, &primitives, &gfx.pending_textures, full_output.pixels_per_point);
+        gfx.renderer.render(&mut target, &primitives, &self.pending_textures, full_output.pixels_per_point);
         let render_ms = ms(t_render);
         // The renderer applies the deltas by reference; epaint panics if they are dropped unapplied.
-        gfx.pending_textures.clear();
+        self.pending_textures.clear();
         let t_present = Instant::now();
         if let Err(e) = buffer.present() {
             log::error!("present failed: {e}");
@@ -593,6 +635,17 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
                 event_loop.exit();
             }
         }
+    }
+
+    /// Android takes the window away when the app goes to the background: drop the surface (it
+    /// is invalid now) but keep the renderer and its font atlas for the next `resumed`.
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(gfx) = self.gfx.take() {
+            log::info!("suspended: window released");
+            self.saved_renderer = Some(gfx.renderer);
+        }
+        self.background_at = Some(Instant::now());
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: RunnerEvent) {
@@ -650,6 +703,17 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
         if self.exiting {
             return;
         }
+        #[cfg(target_os = "android")]
+        if self.gfx.is_none() {
+            // In the background: no window, but the app keeps running about once a second.
+            if self.background_at.is_some_and(|t| t.elapsed() >= BACKGROUND_TICK) {
+                self.background_frame();
+                self.background_at = Some(Instant::now());
+            }
+            let next = self.background_at.map_or(Instant::now() + BACKGROUND_TICK, |t| t + BACKGROUND_TICK);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+            return;
+        }
         if self.app.minimizes_to_tray() {
             if let Some(gfx) = &self.gfx {
                 if gfx.window.is_minimized() == Some(true) && gfx.window.is_visible().unwrap_or(false) {
@@ -681,10 +745,8 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(gfx) = self.gfx.as_mut() {
-            // Quitting while minimized can leave deltas queued; epaint asserts on dropping them.
-            gfx.pending_textures.clear();
-        }
+        // Quitting while minimized can leave deltas queued; epaint asserts on dropping them.
+        self.pending_textures.clear();
         self.app.on_exit();
         // On Wayland the softbuffer surface and egui-winit's clipboard thread talk over winit's
         // connection, which goes away with the event loop as soon as `run_app` returns: drop

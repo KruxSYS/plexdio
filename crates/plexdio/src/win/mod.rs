@@ -94,7 +94,11 @@ pub fn open_url(url: &str) -> bool {
         let r = ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), u.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
         r as isize > 32
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        crate::platform::android::open_url(url)
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         std::process::Command::new("xdg-open").arg(url).spawn().is_ok()
     }

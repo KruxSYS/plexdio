@@ -1,0 +1,12 @@
+package com.kruxsys.plexdio;
+
+/** Calls into the Rust app (crates/plexdio-android/src/lib.rs). */
+final class NativeBridge {
+    private NativeBridge() {}
+
+    /** System bars, display cutout and on-screen keyboard over the window, in pixels. */
+    static native void onInsets(int left, int top, int right, int bottom);
+
+    /** The Back button or gesture. */
+    static native void onBack();
+}

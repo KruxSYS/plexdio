@@ -71,6 +71,8 @@ impl log::Log for FileLogger {
         if self.echo_stderr {
             eprint!("{line}");
         }
+        #[cfg(target_os = "android")]
+        crate::platform::android::logcat(record.level(), &format!("[{}] {}", record.target(), record.args()));
         let Ok(mut inner) = self.inner.lock() else { return };
         if inner.written + line.len() as u64 > MAX_BYTES {
             self.rotate(&mut inner);

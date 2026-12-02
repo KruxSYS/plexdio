@@ -2082,6 +2082,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "plexdio-android"
+version = "0.1.0"
+dependencies = [
+ "jni 0.21.1",
+ "plexdio",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

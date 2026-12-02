@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- KruxSYS panel colour (ui/theme.rs BG) behind the app while it starts; light icons on dark bars. -->
+    <color name="plexdio_bg">#0C1016</color>
+    <color name="plexdio_bar">#07090C</color>
+    <style name="Theme.Plexdio" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/plexdio_bg</item>
+        <item name="android:colorBackground">@color/plexdio_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
