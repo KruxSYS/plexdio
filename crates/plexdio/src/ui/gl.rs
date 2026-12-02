@@ -35,6 +35,10 @@ pub struct Gl {
     video_tex: Option<egui::TextureId>,
 }
 
+/// Test hook (`--ez plexdio_test_gl_resume_fail true`): every `attach` fails, as if the device
+/// could not make an EGL surface for the new window, to exercise the CPU fallback on resume.
+pub static FAIL_ATTACH_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const VIDEO_TEX: egui::TextureId = egui::TextureId::User(0x706c_6578);
 
 impl Gl {
@@ -79,6 +83,9 @@ impl Gl {
     /// A new window (back from the background): make a surface for it and make the context
     /// current. The painter and its textures are kept.
     pub fn attach(&mut self, window: &Window) -> Result<(), String> {
+        if FAIL_ATTACH_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("forced by plexdio_test_gl_resume_fail".into());
+        }
         let surface = create_surface(&self.display, &self.config, window)?;
         let ctx = match std::mem::replace(&mut self.ctx, Ctx::Gone) {
             Ctx::NotCurrent(c) => c.make_current(&surface).map_err(|e| format!("EGL make current: {e}"))?,

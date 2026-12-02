@@ -4599,6 +4599,11 @@ impl UiApp for PlexdioApp {
         (on_page && self.np.video_on).then_some(&self.np.video)
     }
 
+    fn on_textures_lost(&mut self) {
+        // Artwork is cached on disk; it reloads as it is drawn again.
+        self.art.reset();
+    }
+
     fn on_suspend(&mut self) {
         // One small file write; a swipe-away without playback kills the process with no on_exit.
         self.poll_playback();

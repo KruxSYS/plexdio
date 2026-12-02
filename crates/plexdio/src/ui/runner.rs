@@ -142,6 +142,10 @@ pub trait UiApp {
     /// Called once on shutdown.
     fn on_exit(&mut self) {}
 
+    /// The renderer was replaced (Android: GL failed, CPU took over) and has none of the app's
+    /// textures: drop them so they are created again.
+    fn on_textures_lost(&mut self) {}
+
     /// The window is going away (Android background): the process may be killed from here on
     /// without `on_exit`, so save what must survive.
     fn on_suspend(&mut self) {}
@@ -216,6 +220,9 @@ struct Runner<A: UiApp> {
     profile: Option<Profile>,
     /// When `resumed` started creating the window, until the first frame is presented.
     resume_at: Option<Instant>,
+    /// Consecutive GL frames that failed; at `GL_FAILURES_BEFORE_CPU` the CPU path takes over.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    gl_failures: u32,
     /// When the window was last checked to still be on a monitor.
     last_screen_check: Instant,
     /// The window's current logical minimum client size (main window or mini-player).
@@ -238,6 +245,10 @@ struct Runner<A: UiApp> {
 /// How often the window is checked to still be reachable on a monitor. Windows does not
 /// always send an event when a display changes resolution, is unplugged, or wakes from sleep.
 const SCREEN_CHECK: Duration = Duration::from_secs(3);
+
+/// Consecutive failed GL frames before the CPU rasteriser takes over (Android).
+#[cfg(target_os = "android")]
+const GL_FAILURES_BEFORE_CPU: u32 = 3;
 
 /// How long after a resize the window is checked.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -336,6 +347,7 @@ pub fn run<A: UiApp + 'static>(
         exiting: false,
         profile: profile.then(Profile::default),
         resume_at: None,
+        gl_failures: 0,
         last_screen_check: Instant::now(),
         min_size: None,
         pending_textures: egui::TexturesDelta::default(),
@@ -490,10 +502,15 @@ impl<A: UiApp> Runner<A> {
         // Back from the background (Android): the kept renderer still has the font atlas.
         let renderer = match self.saved_renderer.take() {
             #[cfg(target_os = "android")]
-            Some(Renderer::Gl(mut gl)) => {
-                gl.attach(&window)?;
-                Renderer::Gl(gl)
-            }
+            Some(Renderer::Gl(mut gl)) => match gl.attach(&window) {
+                Ok(()) => Renderer::Gl(gl),
+                // No working GL surface for the new window: carry on with the CPU rasteriser.
+                Err(e) => {
+                    log::warn!("OpenGL ES surface failed on resume ({e}); drawing on the CPU");
+                    self.textures_lost();
+                    Self::cpu_renderer()
+                }
+            },
             Some(r) => r,
             None => self.new_renderer(&window),
         };
@@ -516,6 +533,11 @@ impl<A: UiApp> Runner<A> {
             }
         }
         let _ = window;
+        Self::cpu_renderer()
+    }
+
+    /// The CPU rasteriser.
+    fn cpu_renderer() -> Renderer {
         let r = EguiSoftwareRender::new(super::surface::ORDER);
         // The primitive cache re-rasterises every moved primitive into its own buffer and
         // composites twice; while scrolling everything moves, and drawing straight into the
@@ -526,6 +548,41 @@ impl<A: UiApp> Runner<A> {
             r.with_caching(false)
         };
         Renderer::Cpu(Box::new(r))
+    }
+
+    /// GL keeps failing (e.g. a lost context): draw this window on the CPU from now on.
+    #[cfg(target_os = "android")]
+    fn replace_gl_with_cpu(&mut self) {
+        let Some(mut gfx) = self.gfx.take() else { return };
+        if matches!(gfx.renderer, Renderer::Gl(_)) {
+            match super::surface::Surface::new(&gfx.window) {
+                Ok(surface) => {
+                    log::warn!("OpenGL ES frames keep failing; drawing on the CPU");
+                    if let Renderer::Gl(gl) = &mut gfx.renderer {
+                        gl.detach();
+                    }
+                    gfx.renderer = Self::cpu_renderer();
+                    gfx.surface = Some(surface);
+                    self.textures_lost();
+                }
+                Err(e) => log::error!("cannot fall back to the CPU renderer: {e}"),
+            }
+        }
+        self.gfx = Some(gfx);
+    }
+
+    /// Switching from GL to a new CPU renderer mid-run: it has none of the textures egui already
+    /// sent. Queue the full font atlas ahead of any pending updates, and let the app drop the
+    /// textures it owns (artwork) so they are uploaded again.
+    #[cfg(target_os = "android")]
+    fn textures_lost(&mut self) {
+        let atlas = self.ctx.fonts(|f| f.image());
+        let mut delta = egui::TexturesDelta::default();
+        delta.push(egui::TextureId::default(), egui::epaint::ImageDelta::full(atlas, egui::epaint::TextureAtlas::texture_options()));
+        delta.append(std::mem::take(&mut self.pending_textures));
+        self.pending_textures = delta;
+        self.app.on_textures_lost();
+        self.ctx.request_repaint();
     }
 
     /// One app frame without a window (Android in the background): nothing is drawn; texture
@@ -540,6 +597,11 @@ impl<A: UiApp> Runner<A> {
     }
 
     fn paint(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if self.gl_failures >= GL_FAILURES_BEFORE_CPU {
+            self.gl_failures = 0;
+            self.replace_gl_with_cpu();
+        }
         let Some(gfx) = self.gfx.as_mut() else { return };
         self.needs_paint = false;
         if let Ok(mut nr) = self.next_repaint.lock() {
@@ -683,9 +745,14 @@ impl<A: UiApp> Runner<A> {
                 // that never showed.
                 self.pending_textures.clear();
                 match shown {
-                    Ok((render, present)) => (render, present, 0.0),
+                    Ok((render, present)) => {
+                        self.gl_failures = 0;
+                        (render, present, 0.0)
+                    }
                     Err(e) => {
                         log::error!("{e}");
+                        self.gl_failures += 1;
+                        self.needs_paint = true;
                         return;
                     }
                 }

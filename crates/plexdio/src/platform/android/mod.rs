@@ -48,6 +48,10 @@ pub fn run(app: AndroidApp) {
     if profile {
         log::info!("profiling on (plexdio_profile)");
     }
+    // Test hook: GL fails on resume, so the CPU fallback can be checked (docs/android-perf.md).
+    if launch_flag("plexdio_test_gl_resume_fail") {
+        crate::ui::gl::FAIL_ATTACH_FOR_TESTS.store(true, Ordering::Relaxed);
+    }
     let opts = LaunchOptions::from_args(args);
     let config = Config::load();
     let options = RunnerOptions {
