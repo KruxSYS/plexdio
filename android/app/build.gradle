@@ -37,6 +37,10 @@ android {
                 keyAlias System.getenv('PLEXDIO_KEY_ALIAS')
                 keyPassword System.getenv('PLEXDIO_KEY_PASS') ?: System.getenv('PLEXDIO_KEYSTORE_PASS')
             }
+            // v2 for every device from API 26; v3 adds key-rotation support (API 28+).
+            enableV1Signing false
+            enableV2Signing true
+            enableV3Signing true
         }
     }
 

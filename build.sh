@@ -34,9 +34,10 @@
 #   LICENSE.txt and install.sh (per-user install into ~/.local). Needs zig + cargo-zigbuild and libasound2-dev.
 # android: see tools/setup-android.sh for the SDK/NDK/cargo-ndk it needs. The release key's settings
 #   (PLEXDIO_KEYSTORE, PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS, PLEXDIO_KEY_PASS) come from $PLEXDIO_SIGNING_ENV
-#   (default ../secrets/android-signing.env, outside the repository) and are exported for the Gradle step only.
-#   Without that file `android` signs with the local debug key and names the APK ...-android-debug.apk; `release`
-#   refuses to build without it, and checks that the APK is not signed by "CN=Android Debug".
+#   (default ../secrets/android-signing.env, outside the repository) and are exported for the Gradle step only;
+#   without that file, PLEXDIO_KEYSTORE etc. already in the environment are used. With neither, `android` signs
+#   with the local debug key and names the APK ...-android-debug.apk; `release` refuses to build, and checks
+#   that the APK is not signed by "CN=Android Debug" and has v2 and v3 signatures.
 set -euo pipefail
 cd "$(dirname "$0")"
 TARGET=x86_64-pc-windows-gnu
@@ -112,11 +113,11 @@ build_linux() {
 build_android() { # [release] -> sets APK to the built file
   local mode=${1:-dev} ver; ver=$(version)
   local signed=0
-  if [ -f "$SIGNING_ENV" ]; then
+  if [ -f "$SIGNING_ENV" ] || [ -n "${PLEXDIO_KEYSTORE:-}" ]; then
     signed=1
   elif [ "$mode" = release ]; then
-    echo "the Android release key is missing: $SIGNING_ENV (PLEXDIO_SIGNING_ENV) must set PLEXDIO_KEYSTORE," >&2
-    echo "PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS and PLEXDIO_KEY_PASS; a release APK is never debug-signed" >&2
+    echo "the Android release key is missing: $SIGNING_ENV (PLEXDIO_SIGNING_ENV) or the environment must set" >&2
+    echo "PLEXDIO_KEYSTORE, PLEXDIO_KEYSTORE_PASS, PLEXDIO_KEY_ALIAS and PLEXDIO_KEY_PASS; a release APK is never debug-signed" >&2
     exit 1
   else
     echo "note: no $SIGNING_ENV, signing with the local debug key (a dev build, never published)" >&2
@@ -136,7 +137,7 @@ build_android() { # [release] -> sets APK to the built file
   # The signing settings live only in this subshell's environment.
   (
     if [ "$signed" = 1 ]; then
-      set -a; . "$SIGNING_ENV"; set +a
+      if [ -f "$SIGNING_ENV" ]; then set -a; . "$SIGNING_ENV"; set +a; fi
       [ -f "${PLEXDIO_KEYSTORE:-}" ] || { echo "PLEXDIO_KEYSTORE from $SIGNING_ENV is not a file" >&2; exit 1; }
     else
       unset PLEXDIO_KEYSTORE PLEXDIO_KEYSTORE_PASS PLEXDIO_KEY_ALIAS PLEXDIO_KEY_PASS
@@ -153,6 +154,10 @@ build_android() { # [release] -> sets APK to the built file
   fi
   echo "$certs" | grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' || {
     echo "the APK has no v2 signature" >&2; exit 1; }
+  if [ "$signed" = 1 ]; then
+    echo "$certs" | grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' || {
+      echo "the APK has no v3 signature" >&2; exit 1; }
+  fi
   local out="dist/Plexdio-$ver-android.apk"
   [ "$signed" = 1 ] || out="dist/Plexdio-$ver-android-debug.apk"
   mkdir -p dist
@@ -228,7 +233,7 @@ release() {
   [ -n "$released" ] || released=$($PY date CHANGELOG.md "$ver")
   local iscc="${ISCC:-$HOME/.wine/drive_c/is7/ISCC.exe}"
   [ -f "$iscc" ] || { echo "Inno Setup not found at $iscc (set ISCC=…/ISCC.exe; see README, Releasing)" >&2; exit 1; }
-  if [ "$android" = 1 ] && [ ! -f "$SIGNING_ENV" ]; then
+  if [ "$android" = 1 ] && [ ! -f "$SIGNING_ENV" ] && [ -z "${PLEXDIO_KEYSTORE:-}" ]; then
     echo "the Android release key is missing: $SIGNING_ENV (set PLEXDIO_SIGNING_ENV, or --no-android)" >&2; exit 1
   fi
   echo "== Plexdio $ver ($channel, $released)"
