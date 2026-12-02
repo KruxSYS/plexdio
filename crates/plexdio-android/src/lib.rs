@@ -39,6 +39,12 @@ pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onMediaCommand(mut 
     android::media::push(&text);
 }
 
+/// `MainActivity.onDestroy`: leave the event loop so `android_main` returns.
+#[no_mangle]
+pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onDestroying(_env: JNIEnv, _class: JClass) {
+    android::request_quit();
+}
+
 /// The Back button or gesture (OnBackInvokedCallback; Android 16 no longer sends KEYCODE_BACK).
 #[no_mangle]
 pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onBack(_env: JNIEnv, _class: JClass) {

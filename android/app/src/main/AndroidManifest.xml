@@ -17,10 +17,11 @@
         android:theme="@style/Theme.Plexdio">
 
         <!-- The Rust app runs in a NativeActivity (android-activity's NativeActivity glue). Rotation,
-             keyboard and resizes are handled in the app, so the activity is not recreated. -->
+             keyboard, resizes and system font/locale changes are handled in (or ignored by) the app, so the
+             activity is not recreated: a destroyed activity ends the app (MainActivity.onDestroy). -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|touchscreen|mcc|mnc"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">

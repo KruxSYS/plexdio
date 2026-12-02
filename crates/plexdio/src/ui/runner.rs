@@ -141,6 +141,10 @@ pub trait UiApp {
     }
     /// Called once on shutdown.
     fn on_exit(&mut self) {}
+
+    /// The window is going away (Android background): the process may be killed from here on
+    /// without `on_exit`, so save what must survive.
+    fn on_suspend(&mut self) {}
     /// A picture to scale straight into the window under egui's shapes (see [`VideoFrame`]).
     fn video(&self) -> Option<&VideoFrame> {
         None
@@ -686,7 +690,8 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
         let t = Instant::now();
         if let Some(gfx) = self.gfx.take() {
             self.saved_renderer = Some(gfx.renderer);
-            log::info!("lifecycle: suspended, window released in {:.1} ms", ms(t));
+            self.app.on_suspend();
+            log::info!("lifecycle: suspended, window released and session saved in {:.1} ms", ms(t));
         }
         self.resume_at = None;
         self.background_at = Some(Instant::now());
@@ -745,6 +750,13 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.exiting {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if crate::platform::android::quit_requested() {
+            log::info!("lifecycle: activity destroyed, leaving the event loop");
+            self.exiting = true;
+            event_loop.exit();
             return;
         }
         #[cfg(target_os = "android")]

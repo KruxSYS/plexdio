@@ -16,4 +16,7 @@ final class NativeBridge {
 
     /** The Back button or gesture. */
     static native void onBack();
+
+    /** The activity is being destroyed: the native UI must quit now (see MainActivity.onDestroy). */
+    static native void onDestroying();
 }

@@ -10,6 +10,8 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
@@ -76,12 +78,67 @@ public class MainActivity extends NativeActivity {
         NativeBridge.onInsets(l, t, r, b);
     }
 
+    // NativeActivity hands these to the native thread and waits for it to acknowledge; the
+    // times show whether that ever stalls the main thread (docs/android-perf.md).
+    @Override
+    protected void onPause() {
+        long start = SystemClock.uptimeMillis();
+        super.onPause();
+        Log.i(TAG, "onPause took " + (SystemClock.uptimeMillis() - start) + " ms");
+    }
+
+    @Override
+    protected void onStop() {
+        long start = SystemClock.uptimeMillis();
+        super.onStop();
+        Log.i(TAG, "onStop took " + (SystemClock.uptimeMillis() - start) + " ms");
+    }
+
+    @Override
+    protected void onResume() {
+        long start = SystemClock.uptimeMillis();
+        super.onResume();
+        Log.i(TAG, "onResume took " + (SystemClock.uptimeMillis() - start) + " ms");
+    }
+
+    @Override
+    public void surfaceDestroyed(android.view.SurfaceHolder holder) {
+        long start = SystemClock.uptimeMillis();
+        super.surfaceDestroyed(holder);
+        Log.i(TAG, "surfaceDestroyed took " + (SystemClock.uptimeMillis() - start) + " ms");
+    }
+
+    /**
+     * Swiped away from Recents (or otherwise destroyed): quit. NativeActivity's onDestroy waits
+     * until android_main returns, and winit neither ends its loop on destroy nor can start a
+     * second one in this process, so the native side is told to quit first (it saves the session
+     * and returns), a watchdog kills the process if that takes over 2 s, and once it is done the
+     * process ends so the next launch is a clean cold start. Home, app switching and Back at the
+     * root only pause or stop the activity and keep playing.
+     */
     @Override
     protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
-        super.onDestroy();
+        long start = SystemClock.uptimeMillis();
+        NativeBridge.onDestroying();
+        Thread watchdog = new Thread(() -> {
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            Log.w(TAG, "native shutdown took over 2 s: ending the process");
+            Process.killProcess(Process.myPid());
+        }, "plexdio-exit-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+        super.onDestroy(); // returns once android_main has returned
+        watchdog.interrupt();
+        Log.i(TAG, "onDestroy: native side finished in " + (SystemClock.uptimeMillis() - start) + " ms");
+        PlaybackService.stop(this);
+        Process.killProcess(Process.myPid());
     }
 
     /**

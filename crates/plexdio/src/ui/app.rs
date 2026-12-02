@@ -4599,6 +4599,12 @@ impl UiApp for PlexdioApp {
         (on_page && self.np.video_on).then_some(&self.np.video)
     }
 
+    fn on_suspend(&mut self) {
+        // One small file write; a swipe-away without playback kills the process with no on_exit.
+        self.poll_playback();
+        self.maybe_save_session(true);
+    }
+
     fn on_exit(&mut self) {
         self.cancel_login();
         self.poll_playback();

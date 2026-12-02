@@ -64,7 +64,21 @@ pub fn run(app: AndroidApp) {
     }) {
         log::error!("UI terminated with error: {e}");
     }
-    log::info!("Plexdio exiting");
+    log::info!("Plexdio exiting (app dropped)");
+}
+
+/// Set by `MainActivity.onDestroy`: the event loop must end (see `request_quit`).
+static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The activity is being destroyed (any thread). Its onDestroy waits for `android_main` to
+/// return, so the runner leaves the event loop on the next wake.
+pub fn request_quit() {
+    QUIT.store(true, Ordering::SeqCst);
+    runner::wake();
+}
+
+pub fn quit_requested() -> bool {
+    QUIT.load(Ordering::SeqCst)
 }
 
 /// System bars and the on-screen keyboard over the window, in physical pixels (left, top,
