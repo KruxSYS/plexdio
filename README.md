@@ -467,8 +467,9 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
   see above); a once-a-day recheck over real time (unit-tested only).
 - Android on a real phone (only the x86_64 emulator ran; the arm64 library is built and signed), a
   real Android audio output path (Oboe/AAudio on a phone), and Google Play/F-Droid distribution.
-- A real desktop Wayland session with a compositor other than labwc, and the Linux build on a
-  distro older than Ubuntu 20.04 (it is linked against glibc 2.31, but that was not run).
+- A real desktop Wayland session with a compositor other than labwc (only labwc/wlroots was used in
+  a headless container; weston and cage were not tried), and the Linux build on a distro older than
+  Ubuntu 20.04 (the binary's newest symbol is `GLIBC_2.30`, but nothing older than 20.04 was run).
 - MPRIS on Linux (not implemented) and global media keys under Wayland (compositors do not offer
   them without a portal; keyboard shortcuts inside the window work).
 
@@ -699,7 +700,7 @@ Release exe: **26 254 336 bytes (25.0 MiB)**, PE32+ x86-64, system DLLs only. Ab
 that is Ride's beat model and 3 MB its runtime (rten); the player itself is about 10 MB. The model
 is unpacked once into `…\models` on first use.
 
-The same code as a Linux ELF is **29 097 328 bytes (27.7 MiB)** in a 15.8 MB tarball. The Android
+The same code as a Linux ELF is **29 156 384 bytes (27.8 MiB)** in a 15.1 MiB (15 829 377-byte) tarball. The Android
 APK is **68 525 952 bytes (65.4 MiB)**, most of it the same model for both ABIs (arm64 and x86_64)
 plus the C++ runtime. On every platform the model is unpacked once into the cache folder (or the
 app's private storage) on first use.

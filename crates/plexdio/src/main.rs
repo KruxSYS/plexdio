@@ -84,6 +84,10 @@ fn main() {
             .with_icon(load_icon())
             .with_drag_and_drop(false),
         background: theme::BG,
+        // The desktop binary is not built for Android (the app is `plexdio-android`'s
+        // NativeActivity); this field only lets `cargo clippy --workspace` check the target.
+        #[cfg(target_os = "android")]
+        android_app: None,
     };
     let ctx = egui::Context::default();
     // CJK/emoji titles fall back to an installed system font instead of rendering as boxes.
