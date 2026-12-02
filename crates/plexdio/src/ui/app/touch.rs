@@ -23,6 +23,8 @@ pub struct TouchState {
     sheet_drag: f32,
     /// egui time of the last Back handled (the key and the Android callback can both report one).
     last_back: f64,
+    /// The visualiser (or Ride) was opened from the sheet: Back returns to the sheet.
+    sheet_return: bool,
 }
 
 /// A Back press reported by the platform (Android's back callback), handled on the next frame.
@@ -107,7 +109,15 @@ impl PlexdioApp {
         self.touch.sheet = false;
         let screen = ui.max_rect();
         let rail = layout::use_rail(screen.width(), screen.height());
-        if !rail {
+        // The rail (first, so it runs the full height) or the bottom bar; the mini player sits
+        // above the bottom bar, or under the content next to the rail.
+        if rail {
+            egui::Panel::left("touch_rail")
+                .exact_size(layout::RAIL_W)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(theme::SIDEBAR))
+                .show(ui, |ui| self.touch_nav(ui, true));
+        } else {
             egui::Panel::bottom("touch_nav")
                 .exact_size(layout::NAV_H)
                 .resizable(false)
@@ -121,13 +131,6 @@ impl PlexdioApp {
                 .frame(egui::Frame::new().fill(theme::BAR))
                 .show(ui, |ui| self.mini_bar(ui));
         }
-        if rail {
-            egui::Panel::left("touch_rail")
-                .exact_size(layout::RAIL_W)
-                .resizable(false)
-                .frame(egui::Frame::new().fill(theme::SIDEBAR))
-                .show(ui, |ui| self.touch_nav(ui, true));
-        }
         egui::Panel::top("touch_topbar")
             .exact_size(layout::TOPBAR_H)
             .resizable(false)
@@ -136,7 +139,8 @@ impl PlexdioApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 4 }))
             .show(ui, |ui| {
-                if matches!(self.route, Route::Library(_)) {
+                // Short screens (a phone in landscape) switch libraries from Settings → Account.
+                if matches!(self.route, Route::Library(_)) && ui.available_height() >= 480.0 {
                     self.library_switcher(ui);
                 }
                 self.content(ui);
@@ -191,7 +195,7 @@ impl PlexdioApp {
         let mut go = None;
         for (i, (target, icon, label)) in items.into_iter().enumerate() {
             let rect = if rail {
-                let h = 72.0;
+                let h = ((area.height() - 16.0) / n).clamp(layout::MIN_TARGET, 72.0);
                 Rect::from_min_size(egui::pos2(area.left(), area.top() + 8.0 + i as f32 * h), egui::vec2(area.width(), h))
             } else {
                 let w = area.width() / n;
@@ -351,20 +355,19 @@ impl PlexdioApp {
             let dur_ms = track.duration_ms.max(st.duration_ms);
             let dur = dur_ms as f64 / 1000.0;
             let mut pos = (st.position_ms as f64 / 1000.0).clamp(0.0, dur.max(0.1));
-            ui.spacing_mut().slider_width = ui.available_width();
+            ui.spacing_mut().slider_width = ui.available_width().max(40.0);
             let resp = ui.add_enabled(dur > 0.5, egui::Slider::new(&mut pos, 0.0..=dur.max(0.1)).show_value(false).trailing_fill(true));
             if resp.changed() {
                 cmds.push(SheetCmd::Bar(BarCmd::Seek((pos * 1000.0) as u64)));
             }
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(fmt_duration(st.position_ms)).small().color(theme::TEXT_DIM));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(fmt_duration(dur_ms)).small().color(theme::TEXT_DIM));
-                });
-            });
+            // Elapsed on the left, duration on the right (one text line tall).
+            let (times, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), Sense::hover());
+            let font = FontId::proportional(12.5);
+            ui.painter().text(times.left_center(), Align2::LEFT_CENTER, fmt_duration(st.position_ms), font.clone(), theme::TEXT_DIM);
+            ui.painter().text(times.right_center(), Align2::RIGHT_CENTER, fmt_duration(dur_ms), font, theme::TEXT_DIM);
             // Transport: shuffle, previous, play/pause, next, repeat, centred.
             let transport_w = 4.0 * layout::MIN_TARGET + 72.0 + 4.0 * 12.0;
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 72.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 ui.add_space(((ui.available_width() - transport_w) / 2.0).max(0.0));
                 if icons::button(ui, Icon::Shuffle, 22.0, st.shuffle).clicked() {
@@ -423,7 +426,7 @@ impl PlexdioApp {
                         cmds.push(SheetCmd::Bar(BarCmd::Mute(!st.muted)));
                     }
                     let mut vol = st.volume as f64;
-                    ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(40.0);
                     if ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
                         cmds.push(SheetCmd::Bar(BarCmd::Volume(vol as f32)));
                     }
@@ -435,14 +438,13 @@ impl PlexdioApp {
             app.art.paint(ui, rect, thumb.as_deref(), &track.album, crate::ui::art::Shape::Rounded(theme::RADIUS_U8));
         };
         if landscape {
-            ui.horizontal_top(|ui| {
-                ui.add_space(16.0);
-                paint_art(self, ui);
-                ui.add_space(24.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 16.0).min(560.0));
-                    controls(self, ui, &mut cmds);
-                });
+            // Art on the left; the controls beside it, scrolling on short screens.
+            let below = ui.available_rect_before_wrap();
+            let art = Rect::from_min_size(below.min + egui::vec2(16.0, 0.0), egui::vec2(side, side));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(art), |ui| paint_art(self, ui));
+            let right = Rect::from_min_max(egui::pos2(art.right() + 24.0, below.top()), egui::pos2((below.right() - 16.0).min(art.right() + 24.0 + 560.0), below.bottom()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                egui::ScrollArea::vertical().id_salt("sheet-controls").auto_shrink([false, false]).show(ui, |ui| controls(self, ui, &mut cmds));
             });
         } else {
             ui.vertical_centered(|ui| {
@@ -460,13 +462,19 @@ impl PlexdioApp {
 
     fn sheet_cmds(&mut self, ui: &mut egui::Ui, st: &crate::audio::engine::PlaybackStatus, track: crate::library_model::Id, cmds: Vec<SheetCmd>) {
         let mut bar = Vec::new();
+        let from_sheet = self.touch.sheet;
         for c in cmds {
             match c {
+                SheetCmd::Bar(BarCmd::NowPlaying) => {
+                    self.touch.sheet_return = from_sheet;
+                    bar.push(BarCmd::NowPlaying);
+                }
                 SheetCmd::Bar(b) => bar.push(b),
                 SheetCmd::Open => self.touch.sheet = true,
                 SheetCmd::Close => self.touch.sheet = false,
                 SheetCmd::Ride => {
                     self.navigate(Route::NowPlaying);
+                    self.touch.sheet_return = from_sheet;
                     if !self.np.ride.on {
                         self.toggle_ride();
                     }
@@ -481,7 +489,10 @@ impl PlexdioApp {
     /// Back (Android's button or gesture, the BrowserBack key, the mouse's back button).
     fn touch_back_input(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
+        // Esc is Back too (desktop `--touch`, hardware keyboards), unless a text field has it.
+        let typing = ui.ctx().egui_wants_keyboard_input();
         let key = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack))
+            | (!typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
             | ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1));
         let platform = PLATFORM_BACK.swap(false, std::sync::atomic::Ordering::SeqCst);
         if !(key || platform) {
@@ -522,6 +533,7 @@ impl PlexdioApp {
             BackStep::CloseSheet => {
                 if self.route == Route::NowPlaying {
                     self.back();
+                    self.touch.sheet = std::mem::take(&mut self.touch.sheet_return);
                 } else {
                     self.touch.sheet = false;
                 }

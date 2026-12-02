@@ -3545,28 +3545,45 @@ impl PlexdioApp {
                 touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
             };
             use super::views::{detail, library, search};
-            match &route {
-                Route::Home => detail::home_view(ui, &mut vc, &greeting),
-                Route::Library(tab) => {
-                    if self.browse.downloaded_ver != self.offline_dl.ver {
-                        self.browse.downloaded = self.offline_dl.files.keys().copied().collect();
-                        self.browse.downloaded_ver = self.offline_dl.ver;
+            // Touch: pages with a header over a track list scroll as a whole (the header would
+            // leave a phone in landscape no room for the list).
+            let inline = vc.is_touch() && matches!(route, Route::Album(_) | Route::Playlist(_) | Route::Mix(_) | Route::Radio);
+            if let Some(t) = vc.touch.as_deref_mut() {
+                t.inline = inline;
+            }
+            if inline {
+                let salt = ("touch-page", format!("{route:?}"));
+                egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| match &route {
+                    Route::Album(id) => detail::album_view(ui, &mut vc, *id),
+                    Route::Playlist(id) => detail::playlist_view(ui, &mut vc, *id),
+                    Route::Mix(key) => detail::mix_view(ui, &mut vc, key),
+                    Route::Radio => detail::radio_view(ui, &mut vc, self.radio_station.as_ref()),
+                    _ => {}
+                });
+            } else {
+                match &route {
+                    Route::Home => detail::home_view(ui, &mut vc, &greeting),
+                    Route::Library(tab) => {
+                        if self.browse.downloaded_ver != self.offline_dl.ver {
+                            self.browse.downloaded = self.offline_dl.files.keys().copied().collect();
+                            self.browse.downloaded_ver = self.offline_dl.ver;
+                        }
+                        library::library_view(ui, &mut vc, &mut self.browse, *tab, self.library_ver);
+                        if std::mem::take(&mut self.browse.prefs_changed) {
+                            self.config.library = self.browse.prefs.clone();
+                            prefs_changed = true;
+                        }
                     }
-                    library::library_view(ui, &mut vc, &mut self.browse, *tab, self.library_ver);
-                    if std::mem::take(&mut self.browse.prefs_changed) {
-                        self.config.library = self.browse.prefs.clone();
-                        prefs_changed = true;
-                    }
+                    Route::Playlists => library::playlists_view(ui, &mut vc),
+                    Route::Album(id) => detail::album_view(ui, &mut vc, *id),
+                    Route::Artist(id) => detail::artist_view(ui, &mut vc, *id),
+                    Route::Playlist(id) => detail::playlist_view(ui, &mut vc, *id),
+                    Route::Genre(g) => detail::genre_view(ui, &mut vc, g),
+                    Route::Mix(key) => detail::mix_view(ui, &mut vc, key),
+                    Route::Radio => detail::radio_view(ui, &mut vc, self.radio_station.as_ref()),
+                    Route::Search => search::search_view(ui, &mut vc, &mut self.search, self.library_ver),
+                    Route::Settings | Route::NowPlaying => {}
                 }
-                Route::Playlists => library::playlists_view(ui, &mut vc),
-                Route::Album(id) => detail::album_view(ui, &mut vc, *id),
-                Route::Artist(id) => detail::artist_view(ui, &mut vc, *id),
-                Route::Playlist(id) => detail::playlist_view(ui, &mut vc, *id),
-                Route::Genre(g) => detail::genre_view(ui, &mut vc, g),
-                Route::Mix(key) => detail::mix_view(ui, &mut vc, key),
-                Route::Radio => detail::radio_view(ui, &mut vc, self.radio_station.as_ref()),
-                Route::Search => search::search_view(ui, &mut vc, &mut self.search, self.library_ver),
-                Route::Settings | Route::NowPlaying => {}
             }
             let bottom = ui.clip_rect().center_bottom();
             super::views::common::selection_bar(ui, &mut vc, bottom);
@@ -3642,7 +3659,9 @@ impl PlexdioApp {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
+        if !self.is_touch() {
+            ui.heading("Settings");
+        }
         ui.add_space(10.0);
         let mut changed = false;
         egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
@@ -4048,6 +4067,24 @@ impl PlexdioApp {
         });
         if sign_out {
             self.sign_out();
+            return;
+        }
+        if self.is_touch() {
+            // Touch has no sidebar switcher: change server or library here (and from Library).
+            let lib = self.section.as_ref().and_then(|s| s.title.clone()).unwrap_or_else(|| "No library".into());
+            let desc = if self.server_label.is_empty() { lib } else { format!("{lib} on {}", self.server_label) };
+            let mut switch = false;
+            setting_row(ui, "Music library", Some(&desc), |ui| {
+                switch = theme::secondary_button(ui, "Switch").clicked();
+            });
+            if switch {
+                self.auto_select = false;
+                if self.offline {
+                    self.reconnect();
+                } else {
+                    self.screen = Screen::ServerSelect;
+                }
+            }
         }
     }
 

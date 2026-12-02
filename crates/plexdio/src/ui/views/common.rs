@@ -226,6 +226,8 @@ pub struct TouchView {
     pub sheet: Option<MenuSheet>,
     /// The playlist in Edit mode (remove buttons and drag handles on its rows).
     pub edit: Option<Id>,
+    /// The page scrolls as a whole: track tables draw inline instead of in their own scroll area.
+    pub inline: bool,
 }
 
 /// Content of the touch action sheet: the same menus the desktop shows on right-click.
@@ -438,6 +440,21 @@ pub fn track_table_at(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: Ta
     ctx.selection.validate(salt, ids);
     ctx.selection.keys(ui, salt, ids, opts.playlist);
     let row_h = if ctx.is_touch() { layout::ROW_H } else { ROW_H };
+    if scroll_to.is_none() && ctx.touch.as_ref().is_some_and(|t| t.inline) {
+        // Touch detail pages scroll as a whole: draw the rows in place, only those in view.
+        let stride = row_h + ui.spacing().item_spacing.y;
+        let top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let n = ids.len();
+        let first = (((clip.top() - top) / stride).floor().max(0.0) as usize).min(n);
+        let last = ((((clip.bottom() - top) / stride).ceil().max(0.0) as usize) + 1).clamp(first, n);
+        ui.add_space(first as f32 * stride);
+        for row in first..last {
+            track_row(ui, ctx, ids, opts, row, salt);
+        }
+        ui.add_space((n - last) as f32 * stride);
+        return;
+    }
     let mut area = egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]);
     if let Some(row) = scroll_to {
         area = area.vertical_scroll_offset(row as f32 * (row_h + ui.spacing().item_spacing.y));

@@ -391,8 +391,22 @@ fn chip(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
 /// (Albums and Tracks; artists have neither). Returns true when a filter changed.
 fn filter_chips(ui: &mut egui::Ui, lib: &LibraryModel, f: &mut LibFilters, full: bool) -> bool {
     let before = f.clone();
+    // Touch: the chips fold away behind one "Filters" chip (they would take two rows of a phone).
+    let touch = crate::ui::layout::is_touch(ui.ctx());
+    let open_id = egui::Id::unique("library-filters-open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        if touch {
+            let label = if f.active() { "Filters •" } else { "Filters" };
+            if chip(ui, open || f.active(), label).clicked() {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(open_id, open));
+            }
+            if !open {
+                return;
+            }
+        }
         if chip(ui, f.unplayed, "Unplayed").clicked() {
             f.unplayed = !f.unplayed;
         }

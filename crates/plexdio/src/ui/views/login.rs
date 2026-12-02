@@ -11,6 +11,19 @@ pub fn centered(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) 
         let avail = ui.available_size();
         // Narrow (phone) windows: the column fits the width with a margin.
         let width = width.min(avail.x - 32.0).max(200.0);
+        if crate::ui::layout::is_touch(ui.ctx()) {
+            // Touch: short screens (a phone in landscape) scroll, with a smaller top gap.
+            let top = if avail.y < 600.0 { 16.0 } else { (avail.y * 0.18).max(20.0) };
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(top);
+                ui.vertical_centered(|ui| {
+                    ui.set_max_width(width);
+                    add(ui);
+                });
+                ui.add_space(16.0);
+            });
+            return;
+        }
         let top = (avail.y * 0.18).max(20.0);
         ui.add_space(top);
         ui.horizontal(|ui| {

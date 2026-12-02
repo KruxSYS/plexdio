@@ -549,9 +549,15 @@ impl PlexdioApp {
             }
             (None, Some(b)) => {
                 let pct = (b.progress() * 100.0).round();
-                theme::hud_panel(&p, Rect::from_center_size(rect.center() + egui::vec2(0.0, 14.0), egui::vec2(500.0, 84.0)), 1.0);
+                // Touch: a narrower panel and the touch controls.
+                let (panel_w, hint) = if crate::ui::layout::is_touch(ui.ctx()) {
+                    ((rect.width() - 24.0).min(500.0), "Hold the left or right side to steer.")
+                } else {
+                    (500.0, "The ride starts where the song is. Steer with the mouse or ← →.")
+                };
+                theme::hud_panel(&p, Rect::from_center_size(rect.center() + egui::vec2(0.0, 14.0), egui::vec2(panel_w, 84.0)), 1.0);
                 text(rect.center(), Align2::CENTER_CENTER, &format!("Building the track… {pct:.0} %"), 20.0, theme::TEXT);
-                text(rect.center() + egui::vec2(0.0, 28.0), Align2::CENTER_CENTER, "The ride starts where the song is. Steer with the mouse or ← →.", 14.0, theme::TEXT_DIM);
+                text(rect.center() + egui::vec2(0.0, 28.0), Align2::CENTER_CENTER, hint, 14.0, theme::TEXT_DIM);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
             (None, None) => {}
