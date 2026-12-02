@@ -4,6 +4,7 @@
 //! `NativeBridge`), and logcat.
 
 mod jni_call;
+pub mod media;
 
 pub use jni_call::{launch_extra, move_task_to_back, open_url, set_activity};
 pub use winit::platform::android::activity::AndroidApp;
@@ -81,6 +82,11 @@ pub fn insets(pixels_per_point: f32) -> crate::ui::layout::Insets {
 #[link(name = "log")]
 extern "C" {
     fn __android_log_write(prio: std::os::raw::c_int, tag: *const std::os::raw::c_char, text: *const std::os::raw::c_char) -> std::os::raw::c_int;
+}
+
+/// Write a warning line to logcat (for the JNI exports, which have no logging crate).
+pub fn logcat_warn(msg: &str) {
+    logcat(log::Level::Warn, msg);
 }
 
 /// Write a line to logcat (tag `Plexdio`).

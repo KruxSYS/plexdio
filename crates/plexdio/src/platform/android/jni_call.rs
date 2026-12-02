@@ -73,6 +73,35 @@ pub fn launch_extra(name: &str) -> Option<String> {
     .flatten()
 }
 
+/// The current track and state for the media session and its notification.
+pub fn update_playback(title: &str, artist: &str, album: &str, position_ms: u64, duration_ms: u64, playing: bool) -> bool {
+    with_activity("updatePlayback", |env, act| {
+        let t = env.new_string(title)?;
+        let a = env.new_string(artist)?;
+        let al = env.new_string(album)?;
+        env.call_method(
+            act,
+            "updatePlayback",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJZ)V",
+            &[
+                JValue::Object(&t),
+                JValue::Object(&a),
+                JValue::Object(&al),
+                JValue::Long(position_ms.min(i64::MAX as u64) as i64),
+                JValue::Long(duration_ms.min(i64::MAX as u64) as i64),
+                JValue::Bool(playing as u8),
+            ],
+        )?;
+        Ok(())
+    })
+    .is_some()
+}
+
+/// Nothing is playing any more: remove the notification.
+pub fn stop_playback() {
+    with_activity("stopPlayback", |env, act| env.call_method(act, "stopPlayback", "()V", &[]).map(|_| ()));
+}
+
 /// Send the app to the background (Back at the root): playback continues.
 pub fn move_task_to_back() {
     with_activity("moveTaskToBack", |env, act| env.call_method(act, "moveToBack", "()V", &[]).map(|_| ()));

@@ -10,6 +10,10 @@ final class NativeBridge {
     /** System bars, display cutout and on-screen keyboard over the window, in pixels. */
     static native void onInsets(int left, int top, int right, int bottom);
 
+    /** A notification, lock-screen or media-key command: "toggle", "play", "pause", "next",
+     *  "prev" or "seek:<ms>". */
+    static native void onMediaCommand(String command);
+
     /** The Back button or gesture. */
     static native void onBack();
 }

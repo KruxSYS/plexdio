@@ -610,6 +610,21 @@ impl PlexdioApp {
 
     pub fn sign_out(&mut self) {
         log::info!("signing out");
+        // Android: the playback service and its notification would otherwise outlive the account
+        // they belong to (the track keeps playing with no UI and no way back).
+        #[cfg(target_os = "android")]
+        {
+            if let Some(eng) = &self.engine {
+                eng.stop();
+            }
+            self.playback = PlaybackStatus::default();
+            crate::platform::android::media::drain();
+            crate::platform::android::media::stop();
+            self.touch.sheet = false;
+            self.queue_open = false;
+            self.lyrics_open = false;
+            self.selection.clear();
+        }
         let _ = self.store.delete();
         self.token = None;
         self.user = None;
@@ -3670,10 +3685,12 @@ impl PlexdioApp {
                 ui.columns(2, |cols| {
                     settings_card(&mut cols[0], "Playback", |ui| self.settings_playback(ui, &mut changed));
                     settings_card(&mut cols[0], "Equalizer", |ui| self.settings_equalizer(ui, &mut changed));
-                    settings_card(&mut cols[0], "Window", |ui| self.settings_window(ui, &mut changed));
+                    settings_card(&mut cols[0], display_card_title(), |ui| self.settings_window(ui, &mut changed));
                     settings_card(&mut cols[0], "Now playing visualiser", |ui| self.settings_now_playing(ui, &mut changed));
                     settings_card(&mut cols[0], "Ride", |ui| self.settings_ride(ui, &mut changed));
-                    settings_card(&mut cols[0], "Discord", |ui| self.settings_discord(ui, &mut changed));
+                    if crate::platform::caps().discord {
+                        settings_card(&mut cols[0], "Discord", |ui| self.settings_discord(ui, &mut changed));
+                    }
                     settings_card(&mut cols[1], "Downloads", |ui| self.settings_downloads(ui, &mut changed));
                     settings_card(&mut cols[1], "Storage", |ui| self.settings_storage(ui, &mut changed));
                     settings_card(&mut cols[1], "Account", |ui| self.settings_account(ui));
@@ -3686,10 +3703,12 @@ impl PlexdioApp {
                 ui.set_max_width(ui.available_width().min(720.0));
                 settings_card(ui, "Playback", |ui| self.settings_playback(ui, &mut changed));
                 settings_card(ui, "Equalizer", |ui| self.settings_equalizer(ui, &mut changed));
-                settings_card(ui, "Window", |ui| self.settings_window(ui, &mut changed));
+                settings_card(ui, display_card_title(), |ui| self.settings_window(ui, &mut changed));
                 settings_card(ui, "Now playing visualiser", |ui| self.settings_now_playing(ui, &mut changed));
                 settings_card(ui, "Ride", |ui| self.settings_ride(ui, &mut changed));
-                settings_card(ui, "Discord", |ui| self.settings_discord(ui, &mut changed));
+                if crate::platform::caps().discord {
+                    settings_card(ui, "Discord", |ui| self.settings_discord(ui, &mut changed));
+                }
                 settings_card(ui, "Downloads", |ui| self.settings_downloads(ui, &mut changed));
                 settings_card(ui, "Storage", |ui| self.settings_storage(ui, &mut changed));
                 settings_card(ui, "Account", |ui| self.settings_account(ui));
@@ -3850,18 +3869,34 @@ impl PlexdioApp {
                 *changed = true;
             }
         });
-        setting_row(ui, "Zoom", Some("Size of text and controls (Ctrl+= / Ctrl+− / Ctrl+0)"), |ui| {
-            let mut z = self.config.zoom;
-            egui::ComboBox::from_id_salt("zoom").selected_text(format!("{} %", (z * 100.0).round())).width(90.0).show_ui(ui, |ui| {
-                for pct in (80..=150).step_by(10) {
-                    ui.selectable_value(&mut z, pct as f32 / 100.0, format!("{pct} %"));
+        if cfg!(target_os = "android") {
+            // Phones change text size, not window zoom; the layout is the same at every step.
+            setting_row(ui, "Text size", Some("Size of text and controls in the app"), |ui| {
+                let mut z = self.config.zoom;
+                egui::ComboBox::from_id_salt("text_size").selected_text(format!("{} %", (z * 100.0).round())).width(90.0).show_ui(ui, |ui| {
+                    for pct in (100..=130).step_by(10) {
+                        ui.selectable_value(&mut z, pct as f32 / 100.0, format!("{pct} %"));
+                    }
+                });
+                if (z - self.config.zoom).abs() > 0.001 {
+                    let ctx = ui.ctx().clone();
+                    self.set_zoom(z, &ctx);
                 }
             });
-            if (z - self.config.zoom).abs() > 0.001 {
-                let ctx = ui.ctx().clone();
-                self.set_zoom(z, &ctx);
-            }
-        });
+        } else {
+            setting_row(ui, "Zoom", Some("Size of text and controls (Ctrl+= / Ctrl+− / Ctrl+0)"), |ui| {
+                let mut z = self.config.zoom;
+                egui::ComboBox::from_id_salt("zoom").selected_text(format!("{} %", (z * 100.0).round())).width(90.0).show_ui(ui, |ui| {
+                    for pct in (80..=150).step_by(10) {
+                        ui.selectable_value(&mut z, pct as f32 / 100.0, format!("{pct} %"));
+                    }
+                });
+                if (z - self.config.zoom).abs() > 0.001 {
+                    let ctx = ui.ctx().clone();
+                    self.set_zoom(z, &ctx);
+                }
+            });
+        }
         if crate::platform::caps().mini_player && !self.is_touch() {
             setting_row(ui, "Mini-player", Some("A small always-on-top window (Ctrl+M)"), |ui| {
                 if theme::secondary_button(ui, if self.mini { "Leave" } else { "Open" }).clicked() {
@@ -4131,6 +4166,11 @@ impl PlexdioApp {
             }
         }
     }
+}
+
+/// The "Window" card is about display and appearance on a phone.
+fn display_card_title() -> &'static str {
+    if cfg!(target_os = "android") { "Display" } else { "Window" }
 }
 
 /// A full-width settings card with a title. Returns the card's rect.
@@ -4571,6 +4611,20 @@ impl UiApp for PlexdioApp {
     /// Keep the window title in step with playback, handle tray/media-key events, and tell the
     /// runner about mini-player geometry changes.
     fn take_window_cmds(&mut self) -> Vec<WindowCmd> {
+        #[cfg(target_os = "android")]
+        for c in crate::platform::android::media::drain() {
+            use crate::platform::android::media::Command;
+            match c {
+                Command::Toggle => self.toggle_playback(),
+                // Focus loss and the media session's Play/Pause must not flip the wrong way.
+                Command::Play if self.playback.state != PlayState::Playing => self.toggle_playback(),
+                Command::Pause if self.playback.state == PlayState::Playing => self.toggle_playback(),
+                Command::Play | Command::Pause => {}
+                Command::Next => self.skip_track(1),
+                Command::Prev => self.skip_track(-1),
+                Command::Seek(ms) => self.seek_by(ms as i64 - self.playback.position_ms as i64),
+            }
+        }
         let mut cmds = Vec::new();
         let full = self.np.fullscreen && !self.mini && self.route == Route::NowPlaying;
         if full != self.np.fullscreen_applied {
@@ -4648,6 +4702,23 @@ impl UiApp for PlexdioApp {
                     duration_ms: 0,
                     playing: false,
                 }),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            // The lock screen and notification (PlaybackService.java), throttled in `media`.
+            let playing = self.playback.state == PlayState::Playing;
+            // A queue that runs out keeps its last track on the notification, paused, rather
+            // than tearing the service down and back up between tracks.
+            if let Some(t) = &self.playback.track {
+                crate::platform::android::media::update(
+                    &t.title,
+                    &t.artist,
+                    &t.album,
+                    self.playback.position_ms,
+                    self.playback.duration_ms,
+                    playing,
+                );
             }
         }
         self.update_discord();

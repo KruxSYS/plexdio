@@ -26,6 +26,19 @@ pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onInsets(_env: JNIE
     android::set_insets_px(left, top, right, bottom);
 }
 
+/// A notification, lock-screen or media-key command: "toggle", "next", "prev", "seek:<ms>".
+#[no_mangle]
+pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onMediaCommand(mut env: JNIEnv, _class: JClass, command: jni::objects::JString) {
+    let text: String = match env.get_string(&command) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            plexdio::platform::android::logcat_warn(&format!("onMediaCommand: bad argument: {e}"));
+            return;
+        }
+    };
+    android::media::push(&text);
+}
+
 /// The Back button or gesture (OnBackInvokedCallback; Android 16 no longer sends KEYCODE_BACK).
 #[no_mangle]
 pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onBack(_env: JNIEnv, _class: JClass) {

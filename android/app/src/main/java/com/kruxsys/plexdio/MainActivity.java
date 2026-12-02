@@ -1,7 +1,9 @@
 package com.kruxsys.plexdio;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.NativeActivity;
+import android.content.pm.PackageManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Insets;
@@ -28,6 +30,7 @@ public class MainActivity extends NativeActivity {
     }
 
     private OnBackInvokedCallback backCallback;
+    private boolean askedNotifications;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -118,6 +121,28 @@ public class MainActivity extends NativeActivity {
     public String launchExtra(String name) {
         Intent i = getIntent();
         return i == null ? null : i.getStringExtra(name);
+    }
+
+    /** The engine's state for the media session and its notification. */
+    public void updatePlayback(String title, String artist, String album, long positionMs, long durationMs, boolean playing) {
+        runOnUiThread(() -> {
+            maybeAskNotifications();
+            PlaybackService.updateOrStart(this, title, artist, album, positionMs, durationMs, playing);
+        });
+    }
+
+    /** Playback ended: remove the notification and the foreground service. */
+    public void stopPlayback() {
+        runOnUiThread(() -> PlaybackService.stop(this));
+    }
+
+    /** Android 13+: the playback notification needs a runtime permission, asked once. */
+    private void maybeAskNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && !askedNotifications
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askedNotifications = true;
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+        }
     }
 
     /** Back at the root of the app: leave it running in the background, like Home. */

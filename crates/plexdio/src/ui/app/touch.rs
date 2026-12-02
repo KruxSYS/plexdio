@@ -21,11 +21,24 @@ pub struct TouchState {
     pub sheet: bool,
     /// How far the sheet has been pulled down (swipe down to close).
     sheet_drag: f32,
-    /// egui time of the last Back handled (the key and the Android callback can both report one).
+    /// The last Back handled: when, from where, and whether the other source's echo of the same
+    /// press is still expected (Android delivers one press twice: as a winit key event and as the
+    /// activity's back callback, in either order).
     last_back: f64,
+    back_source: Option<BackSource>,
+    back_echo: bool,
     /// The visualiser (or Ride) was opened from the sheet: Back returns to the sheet.
     sheet_return: bool,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BackSource {
+    Key,
+    Platform,
+}
+
+/// How long after a press the other source's report of it may still arrive.
+const BACK_ECHO_WINDOW: f64 = 1.0;
 
 /// A Back press reported by the platform (Android's back callback), handled on the next frame.
 static PLATFORM_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -498,11 +511,20 @@ impl PlexdioApp {
         if !(key || platform) {
             return;
         }
-        // The key event and the platform callback can report the same press.
-        if now - self.touch.last_back < 0.15 {
+        let source = if key { BackSource::Key } else { BackSource::Platform };
+        log::debug!("back input: {source:?} t={now:.3} last={:.3}", self.touch.last_back);
+        // The key event and the platform callback report the same press; whichever comes second
+        // is its echo. A press from the same source is always a new one.
+        if self.touch.back_echo
+            && self.touch.back_source != Some(source)
+            && now - self.touch.last_back < BACK_ECHO_WINDOW
+        {
+            self.touch.back_echo = false;
             return;
         }
         self.touch.last_back = now;
+        self.touch.back_source = Some(source);
+        self.touch.back_echo = true;
         self.touch_back();
     }
 
