@@ -457,7 +457,7 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Real audio output | ❌ no audio device in Wine or the VM (null sink path); Linux checked through ALSA file captures; Android emulator audio not listened to |
 | Real Discord client, Windows live-resize, title bar drag/snap on Windows | ❌ not checked on a real Windows desktop yet |
 | Real Plex account, real server, Plex Pass sonic data | ❌ not available in this environment |
-| plexdio.kruxsys.com itself (DNS, TLS, proxy), updates from the live site | ⚠️ 0.1.0 (Windows) is in the live volume; 0.2.0 with the Linux and Android downloads is checked on staging and goes into the live volume (`./build.sh publish`) once the operator applies the site update. DNS/TLS/proxy not checked from here |
+| plexdio.kruxsys.com itself (DNS, TLS, proxy), updates from the live site | ⚠️ 0.2.0 (Windows, Linux, Android) is published on the live stack (2026-12-02): manifests for all four packages and downloads matching `SHA256SUMS`, checked on the stack's LAN port; DNS/TLS/proxy not checked from here |
 
 **Not verified on this build:**
 
