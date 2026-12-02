@@ -119,7 +119,7 @@ resume_cycle() { # name, how to leave
   start_app 8
   play
   "${A[@]}" logcat -c
-  for i in 1 2 3; do
+  for i in $(seq 1 "${RESUME_RUNS:-3}"); do
     case $leave in
       home) "${A[@]}" shell input keyevent KEYCODE_HOME ;;
       switch) "${A[@]}" shell am start -a android.settings.SETTINGS >/dev/null ;;
@@ -128,7 +128,7 @@ resume_cycle() { # name, how to leave
     log "  [$name $i] in background: $(media_state)"
     "${A[@]}" shell am start -n $ACT >/dev/null
     sleep 3
-    [ "$i" = 3 ] && "${A[@]}" exec-out screencap -p >"$OUT/$name-resumed.png"
+    [ "$i" = "${RESUME_RUNS:-3}" ] && "${A[@]}" exec-out screencap -p >"$OUT/$name-resumed.png"
   done
   capture "$name"
   grep -E "lifecycle:" "$OUT/$name.log" | grep -v "background frame" | tee -a "$OUT/summary.txt" || true

@@ -220,6 +220,9 @@ struct Runner<A: UiApp> {
     profile: Option<Profile>,
     /// When `resumed` started creating the window, until the first frame is presented.
     resume_at: Option<Instant>,
+    /// Resume breakdown: window + surface ready (ms after `resume_at`), surface create time.
+    resume_ready_ms: f64,
+    resume_surface_ms: f64,
     /// Consecutive GL frames that failed; at `GL_FAILURES_BEFORE_CPU` the CPU path takes over.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     gl_failures: u32,
@@ -347,6 +350,8 @@ pub fn run<A: UiApp + 'static>(
         exiting: false,
         profile: profile.then(Profile::default),
         resume_at: None,
+        resume_ready_ms: 0.0,
+        resume_surface_ms: 0.0,
         gl_failures: 0,
         last_screen_check: Instant::now(),
         min_size: None,
@@ -502,15 +507,20 @@ impl<A: UiApp> Runner<A> {
         // Back from the background (Android): the kept renderer still has the font atlas.
         let renderer = match self.saved_renderer.take() {
             #[cfg(target_os = "android")]
-            Some(Renderer::Gl(mut gl)) => match gl.attach(&window) {
-                Ok(()) => Renderer::Gl(gl),
-                // No working GL surface for the new window: carry on with the CPU rasteriser.
-                Err(e) => {
-                    log::warn!("OpenGL ES surface failed on resume ({e}); drawing on the CPU");
-                    self.textures_lost();
-                    Self::cpu_renderer()
+            Some(Renderer::Gl(mut gl)) => {
+                let t = Instant::now();
+                let attached = gl.attach(&window);
+                self.resume_surface_ms = ms(t);
+                match attached {
+                    Ok(()) => Renderer::Gl(gl),
+                    // No working GL surface for the new window: carry on with the CPU rasteriser.
+                    Err(e) => {
+                        log::warn!("OpenGL ES surface failed on resume ({e}); drawing on the CPU");
+                        self.textures_lost();
+                        Self::cpu_renderer()
+                    }
                 }
-            },
+            }
             Some(r) => r,
             None => self.new_renderer(&window),
         };
@@ -782,7 +792,20 @@ impl<A: UiApp> Runner<A> {
             p.maybe_log();
         }
         if let Some(t) = self.resume_at.take() {
-            log::info!("lifecycle: resume to first frame presented {:.1} ms", ms(t));
+            let total = ms(t);
+            let frame = ui_ms + tess_ms + fill_ms + video_ms + render_ms + present_ms;
+            log::info!(
+                "lifecycle: resume to first frame presented {:.1} ms (window+surface ready {:.1}, of which surface create {:.1}; waiting for the first frame {:.1}; first ui {:.1}, tessellate {:.1}, render {:.1}, present/swap {:.1})",
+                total,
+                self.resume_ready_ms,
+                self.resume_surface_ms,
+                (total - self.resume_ready_ms - frame).max(0.0),
+                ui_ms,
+                tess_ms,
+                render_ms + fill_ms + video_ms,
+                present_ms
+            );
+            self.resume_surface_ms = 0.0;
         }
     }
 }
@@ -799,6 +822,7 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
                 self.app.on_window_created(&self.ctx, &gfx.window);
                 self.gfx = Some(gfx);
                 self.needs_paint = true;
+                self.resume_ready_ms = ms(t);
                 log::info!("lifecycle: window created in {:.1} ms", ms(t));
             }
             Err(e) => {
