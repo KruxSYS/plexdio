@@ -1,6 +1,6 @@
 # Android performance
 
-How to profile Plexdio on Android, the measurements behind the 0.2.1 performance work, and
+How to profile Plexdio on Android, the measurements behind the Android performance work (unreleased), and
 what was changed and why.
 
 ## Profiling
@@ -108,6 +108,16 @@ On GL, "render" is the time spent issuing egui_glow's draw calls and "present" i
 
 ### Why GL is not faster here, and why it is still the default
 
+> **The emulator cannot prove that GL is faster on real hardware.** On this emulator the GL
+> path measured *worse* than the CPU path:
+> - scrolling: 48.0 / 44.9 ms per frame against 43.6 / 36.5 ms;
+> - 177 frames over 50 ms in each list;
+> - resume to first frame: up to 293 ms in the final run and 329 ms in an earlier one.
+>
+> GL is the default only because a real GPU should do this work in a fraction of the time. That
+> is an expectation, not a measurement. **`--ez plexdio_cpu true` forces the CPU path. The
+> operator should compare both paths on the phone** with the recipe below before relying on GL.
+
 The emulator's GL is ANGLE on SwiftShader on the host. Every GL call is serialised over the
 emulator's `goldfish_pipe` to a CPU renderer. Issuing about 25 draw batches and their vertex
 uploads therefore costs about 27 ms whatever is on screen, which is why the GL path takes as long
@@ -116,6 +126,20 @@ for Tracks as for Albums.
 On a real GPU the same draw calls take a millisecond or two. The CPU rasteriser has to fill
 2.6 megapixels a frame on a single core, which no phone CPU does at 60 fps. GL is therefore the
 default on Android, and the tuned CPU rasteriser is the automatic fallback.
+
+A phone without working GLES is never left with a broken app. The fallback needs no launch extra.
+In `crates/plexdio/src/ui/runner.rs`:
+
+| Failure | Where | What happens |
+|---|---|---|
+| EGL/GL fails at start-up (display, config, context, surface, glow or painter) | `Gl::new` returns an error (`gl.rs`); `new_renderer` catches it at `runner.rs:530–532` | The app logs "OpenGL ES unavailable (…); drawing on the CPU" and starts on the CPU path. |
+| The EGL surface cannot be made on resume | `runner.rs:505–512` | The app logs "OpenGL ES surface failed on resume (…); drawing on the CPU" and switches to a CPU renderer. `textures_lost` (`runner.rs:578`) re-queues the full font atlas, and the app drops its artwork textures (`UiApp::on_textures_lost`, `app.rs:4602`) so they upload again. |
+| GL frames keep failing mid-run (e.g. a lost context) | counted at `runner.rs:754`; after 3 in a row, `runner.rs:601` calls `replace_gl_with_cpu` (`runner.rs:555`) | Same switch to the CPU path, on the next frame. |
+
+The resume path was checked on the emulator with the test-only extra
+`--ez plexdio_test_gl_resume_fail true`. The app started on GL, went Home and came back on the
+CPU path within 164 ms, with text and artwork intact:
+![](perf/fallback-cpu-after-gl-resume-failure.png)
 
 **GL has not been measured on real hardware.** Only the emulator was available for this work. To
 A/B it on a phone, use the same APK:
