@@ -169,7 +169,7 @@ The tap coordinates in the script are for a 1080×2400 portrait screen. `LIB_TAB
 | No frame over 50 ms | **Not met.** Worst frame went from 143 to 59–70 ms (Albums) and from 88 to 53–55 ms (Tracks). Frames over 50 ms went from 153 to 43–76 (Albums) and from 115 to 7–20 (Tracks). |
 | ≥ 30 fps while scrolling | **Not met** on this emulator: 23 fps (Albums), 27–28 fps (Tracks), up from 14.6 / 18.3. Tracks is capped by the SwiftShader compositor at about 28–30 fps, whatever the app does. |
 | Idle ≈ 0 fps | Met: 0 frames in 20 s. While music plays, the mini bar draws once a second. |
-| Resume → first frame < 300 ms | Met on the CPU path: 62–114 ms. **Not reliably met on GL** on this emulator: 45–361 ms over all runs. 20 of the 21 runs were under 300 ms (see "GL resume breakdown"); 329 ms and 361 ms came from earlier runs. The time goes into SwiftShader's first draw into the new EGL surface. |
+| Resume → first frame < 300 ms | Met on the CPU path: 62–114 ms. **Not reliably met on GL** on this emulator: 45–361 ms over 38 GL resumes. 3 were over 300 ms (329, 348 and 361 ms). The final run's 10 were all under it (76–293 ms; see "GL resume breakdown"). The time goes into SwiftShader's first draw into the new EGL surface. |
 | No ANR / input dispatching time-outs | Met in every run. |
 | Audio keeps playing through Home / switch / Back | Met. The media session stays PLAYING and the position advances. |
 | Exit: `on_exit` within 1 s, no ANR | Met: `on_exit` takes 0.5–1.3 ms, and onDestroy is released after 6–158 ms. |
