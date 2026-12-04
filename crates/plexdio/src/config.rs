@@ -39,7 +39,11 @@ pub struct Config {
     pub last_server_id: Option<String>,
     pub last_section_key: Option<String>,
     pub last_connection_uri: Option<String>,
+    /// Slider position 0..=1; the engine maps it onto gain with a perceptual curve.
     pub volume: f32,
+    /// 0 = `volume` was saved by a version that applied it as linear gain; converted on load.
+    #[serde(default)]
+    pub volume_curve: u8,
     pub muted: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
@@ -98,6 +102,7 @@ impl Default for Config {
             last_section_key: None,
             last_connection_uri: None,
             volume: 0.8,
+            volume_curve: 1,
             muted: false,
             shuffle: false,
             repeat: RepeatMode::Off,
@@ -177,6 +182,11 @@ impl Config {
             self.client_id = uuid::Uuid::new_v4().to_string();
         }
         self.volume = self.volume.clamp(0.0, 1.0);
+        if self.volume_curve < 1 {
+            // Keep the loudness the user had: old gain g = new position p³.
+            self.volume = crate::audio::engine::volume_from_gain(self.volume);
+            self.volume_curve = 1;
+        }
         self.crossfade_secs = self.crossfade_secs.clamp(0.0, 12.0);
         self.image_cache_mb = self.image_cache_mb.clamp(10, 10_000);
         self.audio_cache_mb = self.audio_cache_mb.clamp(50, 50_000);
@@ -206,8 +216,21 @@ mod tests {
         c.sanitize();
         assert_eq!(c.volume, 1.0);
         assert_eq!(c.crossfade_secs, 12.0);
+        assert_eq!(c.volume_curve, 1);
         assert!(c.normalization);
         assert!(!c.client_id.is_empty());
+    }
+
+    #[test]
+    fn linear_volume_from_old_config_keeps_its_loudness() {
+        let mut c: Config = serde_json::from_str(r#"{"volume": 0.125}"#).unwrap();
+        c.sanitize();
+        assert!((c.volume - 0.5).abs() < 1e-4, "{}", c.volume);
+        // Already converted: left alone.
+        let mut c: Config = serde_json::from_str(r#"{"volume": 0.5, "volume_curve": 1}"#).unwrap();
+        c.sanitize();
+        assert_eq!(c.volume, 0.5);
+        assert_eq!(Config::default().volume_curve, 1);
     }
 
     #[test]

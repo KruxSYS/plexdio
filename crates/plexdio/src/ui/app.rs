@@ -1096,10 +1096,8 @@ impl PlexdioApp {
                     cmds.push(Cmd::Expand);
                 }
                 ui.add_space(4.0);
-                let mut vol = st.volume as f64;
-                ui.spacing_mut().slider_width = 64.0;
-                if ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
-                    cmds.push(Cmd::Volume(vol as f32));
+                if let Some(v) = volume_slider(ui, st.volume, 88.0) {
+                    cmds.push(Cmd::Volume(v));
                 }
                 if icons::button(ui, if st.muted { Icon::Mute } else { Icon::Volume }, 15.0, false)
                     .on_hover_text(if st.muted { "Unmute" } else { "Mute" })
@@ -2893,7 +2891,7 @@ impl PlexdioApp {
         let full = ui.available_width();
         let wide = full >= 1000.0;
         let info_w = (full * 0.24).clamp(130.0, 260.0);
-        let vol_w = if wide { 90.0 } else { 64.0 };
+        let vol_w = if wide { 140.0 } else { 100.0 };
         let gap = ui.spacing().item_spacing.x;
         // Stars (wide only), queue, lyrics, visualiser, cast, mute, volume slider; each followed by item spacing.
         let right_w = if wide { 5.0 * (14.0 + gap) + 8.0 } else { 0.0 } + (18.0 + gap) * 5.0 + vol_w + gap;
@@ -3031,10 +3029,8 @@ impl PlexdioApp {
                 egui::pos2(avail.right(), seek_row.bottom()),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(Layout::right_to_left(Align::Center)), |ui| {
-                let mut vol = st.volume as f64;
-                ui.spacing_mut().slider_width = vol_w;
-                if ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
-                    cmds.push(BarCmd::Volume(vol as f32));
+                if let Some(v) = volume_slider(ui, st.volume, vol_w) {
+                    cmds.push(BarCmd::Volume(v));
                 }
                 if icons::button(ui, if st.muted { Icon::Mute } else { Icon::Volume }, 18.0, false)
                     .on_hover_text(if st.muted { "Unmute" } else { "Mute" })
@@ -4399,6 +4395,46 @@ fn dialog_buttons<T>(ui: &mut egui::Ui, confirm: &str, ok: bool, out: &mut T, ca
 }
 
 /// Minimum main window size (pixels) at a zoom factor.
+/// The volume slider: drag it, or scroll over it (2 % per wheel line; trackpad pixels are
+/// accumulated so a slow swipe still moves it). Returns the new position.
+fn volume_slider(ui: &mut egui::Ui, volume: f32, width: f32) -> Option<f32> {
+    let mut vol = volume as f64;
+    ui.spacing_mut().slider_width = width;
+    let resp = ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false));
+    let resp = resp.on_hover_text(format!("Volume {}%", (vol * 100.0).round()));
+    if resp.changed() {
+        return Some(vol as f32);
+    }
+    if !resp.hovered() {
+        return None;
+    }
+    let lines: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                    egui::MouseWheelUnit::Line => delta.y,
+                    egui::MouseWheelUnit::Point => delta.y / 40.0,
+                    egui::MouseWheelUnit::Page => delta.y * 10.0,
+                }),
+                _ => None,
+            })
+            .sum()
+    });
+    if lines == 0.0 {
+        return None;
+    }
+    let id = resp.id.with("wheel");
+    let acc = ui.data_mut(|d| {
+        let acc = d.get_temp_mut_or_default::<f32>(id);
+        *acc += lines;
+        let whole = acc.trunc();
+        *acc -= whole;
+        whole
+    });
+    (acc != 0.0).then(|| (volume + 0.02 * acc).clamp(0.0, 1.0))
+}
+
 fn min_w(zoom: f32) -> u32 {
     (760.0 * zoom.max(1.0)).round() as u32
 }

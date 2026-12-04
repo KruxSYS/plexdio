@@ -10,6 +10,23 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-04
+
+The volume control reaches quiet levels.
+
+### Fixed
+
+- **Volume goes low enough.** The slider used to set the gain linearly, so every quiet level sat
+  in its bottom few pixels. It now follows a perceptual curve: halfway is about -18 dB, 10 % is
+  -60 dB, and 0 is still silence. Your saved volume is converted on first start, so playback
+  stays as loud as before.
+
+### Changed
+
+- **Wider volume slider** in the player bar (140 px on wide windows, 100 px otherwise, up from 90
+  and 64) and in the mini-player (88 px, up from 64).
+- **Scroll over the volume slider** to change it in 2 % steps; hovering it shows the level.
+
 ## [0.2.1] - 2026-12-02
 
 Android is smoother and no longer hangs after being swiped away. OpenGL ES rendering comes with an

@@ -161,6 +161,19 @@ impl Default for PlaybackStatus {
     }
 }
 
+/// Slider position (0..=1) to linear gain. Loudness is roughly logarithmic in gain, so a
+/// linear slider puts every quiet level in its bottom few percent; a cubic curve spreads
+/// them out (0.5 ≈ -18 dB, 0.1 = -60 dB) and still reaches true silence at 0.
+pub fn volume_gain(position: f32) -> f32 {
+    let p = position.clamp(0.0, 1.0);
+    p * p * p
+}
+
+/// Inverse of [`volume_gain`].
+pub fn volume_from_gain(gain: f32) -> f32 {
+    gain.clamp(0.0, 1.0).cbrt()
+}
+
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
     pub volume: f32,
@@ -386,7 +399,7 @@ impl PlayerCore {
     }
 
     fn apply_volume(&mut self) {
-        let v = if self.muted { 0.0 } else { self.volume };
+        let v = if self.muted { 0.0 } else { volume_gain(self.volume) };
         self.sink.set_volume(v);
     }
 
@@ -1344,6 +1357,18 @@ mod tests {
             out.extend_from_slice(&block);
         }
         out
+    }
+
+    #[test]
+    fn volume_curve_spreads_quiet_levels() {
+        assert_eq!(volume_gain(0.0), 0.0);
+        assert_eq!(volume_gain(1.0), 1.0);
+        let db = |p: f32| 20.0 * volume_gain(p).log10();
+        assert!((db(0.5) + 18.06).abs() < 0.1);
+        assert!((db(0.1) + 60.0).abs() < 0.1);
+        for p in [0.0, 0.05, 0.3, 0.8, 1.0] {
+            assert!((volume_from_gain(volume_gain(p)) - p).abs() < 1e-5);
+        }
     }
 
     #[test]
