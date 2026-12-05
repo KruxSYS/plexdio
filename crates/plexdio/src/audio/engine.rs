@@ -280,12 +280,12 @@ fn open_decoder(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32) ->
             Origin::Stream => source_kind(&spec.source),
         };
         log::warn!(
-            "probe failed for “{}” ({from}, hint {}): {} bytes, head [{}]{}: {e}",
+            "probe failed for “{}” ({from}, hint {}): {} bytes, head [{}]: {e}{}",
             spec.title,
             spec.ext_hint().unwrap_or("none"),
             seen.len,
             seen.hex_head(),
-            seen.read_error.as_deref().map(|r| format!(", read error: {r}")).unwrap_or_default()
+            seen.read_error.as_deref().map(|r| format!(" (read error: {r})")).unwrap_or_default()
         );
         // A failed download ends the probe early and hides behind "no suitable format reader".
         let message = match seen.read_error {
@@ -307,7 +307,8 @@ fn open_active(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32, nor
     let alt = TrackSpec { source: fallback, fallback: None, ..spec.clone() };
     match open_source(cache, http, &alt, rate) {
         Ok(decoder) => Ok(make_active(alt, decoder, rate, normalization, crossfade_ms, true)),
-        Err(e2) => Err(format!("{e}; the transcoded stream failed too: {e2}")),
+        Err(e2) if e2 == e => Err(format!("{e} (also through the transcoder)")),
+        Err(e2) => Err(format!("{e}; through the transcoder: {e2}")),
     }
 }
 

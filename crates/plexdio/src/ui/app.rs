@@ -1848,6 +1848,9 @@ impl PlexdioApp {
         let idx = start.min(specs.len() - 1);
         self.ensure_engine().play_playlist(specs, idx);
         self.poll_playback();
+        // Keep polling until the engine answers: the status read above is the old one, and an
+        // unplayable song may be skipped or reported without any other event waking the UI.
+        self.wake_poll = Some(std::time::Instant::now() + Duration::from_secs(3));
     }
 
     /// Specs for queue edits: like [`Self::track_specs`] but reports why nothing could be queued.
@@ -3487,8 +3490,15 @@ impl PlexdioApp {
     fn content(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         if let Some((text, is_error)) = self.banner.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(text).color(if is_error { theme::ERROR } else { theme::TEXT_DIM }));
+            ui.horizontal_top(|ui| {
+                // The message wraps in the width left of the actions, so a long error stays
+                // readable and the close button stays on screen.
+                let actions = if self.offline { 120.0 } else { 32.0 };
+                let width = (ui.available_width() - actions).max(120.0);
+                ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_max_width(width);
+                    ui.add(egui::Label::new(RichText::new(text).color(if is_error { theme::ERROR } else { theme::TEXT_DIM })).wrap());
+                });
                 if self.offline && theme::link(ui, "Reconnect").clicked() {
                     self.reconnect();
                 }
