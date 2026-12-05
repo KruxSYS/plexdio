@@ -10,6 +10,10 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-05
+
+One broken song no longer stops all playback.
+
 ### Fixed
 
 - **One broken song no longer stops all playback.** A song that fails with "unsupported or
