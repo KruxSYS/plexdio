@@ -93,3 +93,18 @@ fn a_missing_file_fails_cleanly() {
     }
     let _ = std::fs::remove_dir_all(s.dir.parent().unwrap());
 }
+
+#[test]
+fn an_error_page_is_not_saved_as_the_song() {
+    let s = setup("errorpage");
+    let track = s.lib.tracks.first().unwrap().id;
+    s._mock.with_faults(|f| f.bad_parts.insert(track as u64, mockplex::BadBody::Html));
+    match download(&s, track) {
+        Event::Failed { error, .. } => assert!(error.contains("web page"), "{error}"),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+    let left: Vec<_> = std::fs::read_dir(&s.dir).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "nothing saved: {left:?}");
+    assert!(LibraryDb::open(&s.db_path).unwrap().offline_files().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(s.dir.parent().unwrap());
+}

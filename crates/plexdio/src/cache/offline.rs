@@ -301,6 +301,13 @@ fn fetch(http: &Http, dir: &Path, job: &Job, notify: &dyn Fn(Event)) -> Result<(
         drop(file);
         match res {
             Ok(()) if total.is_none_or(|t| done >= t) => {
+                // A server error page or an empty transcode must not become the song's file.
+                let mut head = Vec::with_capacity(64);
+                let _ = std::fs::File::open(&part).and_then(|f| f.take(64).read_to_end(&mut head));
+                if let Some(why) = crate::audio::source::not_audio(&head) {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(why.to_string());
+                }
                 let dest = dir.join(&name);
                 std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
                 return Ok((name, done));

@@ -8,7 +8,7 @@ use super::decode::TrackDecoder;
 use super::eq::{Equalizer, BAND_COUNT};
 use super::gain::{limit, track_gain};
 use super::sink::{default_output_name, open_output, NullSink, Sink};
-use super::source::{AudioCache, SourceSpec};
+use super::source::{AudioCache, Origin, Recorder, SourceSpec};
 use crate::config::RepeatMode;
 use crate::plex::http::Http;
 use std::path::Path;
@@ -261,9 +261,53 @@ impl Active {
     }
 }
 
+/// Open `source` and probe it. On failure the warning says what was actually received (where
+/// from, how many bytes, the first bytes in hex) so a report shows at a glance whether it was an
+/// error page, an empty transcode or an unsupported format. Never logs the URL (it has the token).
+fn open_decoder(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32) -> Result<TrackDecoder, (Origin, String)> {
+    let (source, origin) = cache.open_traced(http, &spec.source).map_err(|e| (Origin::Stream, e))?;
+    let (recorder, seen) = Recorder::new(source);
+    TrackDecoder::open(Box::new(recorder), spec.ext_hint(), rate).map_err(|e| {
+        let seen = seen.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        let from = match origin {
+            Origin::Local => "local file",
+            Origin::CacheHit => if spec.source.is_transcode() { "transcode, cache hit" } else { "direct, cache hit" },
+            Origin::Stream => source_kind(&spec.source),
+        };
+        log::warn!(
+            "probe failed for “{}” ({from}, hint {}): {} bytes, head [{}]{}: {e}",
+            spec.title,
+            spec.ext_hint().unwrap_or("none"),
+            seen.len,
+            seen.hex_head(),
+            seen.read_error.as_deref().map(|r| format!(", read error: {r}")).unwrap_or_default()
+        );
+        // A failed download ends the probe early and hides behind "no suitable format reader".
+        let message = match seen.read_error {
+            Some(r) if r.starts_with("the server sent") => r,
+            Some(r) => format!("download failed: {r}"),
+            None => e.to_string(),
+        };
+        (origin, message)
+    })
+}
+
 fn open_active(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32, normalization: bool, crossfade_ms: u32) -> Result<Active, String> {
-    let source = cache.open(http, &spec.source)?;
-    let decoder = TrackDecoder::open(source, spec.ext_hint(), rate).map_err(|e| e.to_string())?;
+    let decoder = match open_decoder(cache, http, spec, rate) {
+        Ok(d) => d,
+        Err((origin, e)) => {
+            // Whatever is cached for this track is bad: drop it so a retry downloads it again.
+            cache.invalidate(&spec.source);
+            if origin != Origin::CacheHit {
+                return Err(e);
+            }
+            log::info!("cached copy of “{}” is broken; downloading it again", spec.title);
+            open_decoder(cache, http, spec, rate).map_err(|(_, e)| {
+                cache.invalidate(&spec.source);
+                e
+            })?
+        }
+    };
     log::debug!("opened {} ({}) at {} Hz", spec.title, spec.ext_hint().unwrap_or("?"), rate);
     let total_frames = decoder.total_frames();
     let fade_len = if crossfade_ms == 0 || total_frames.is_none() {
@@ -1056,6 +1100,7 @@ impl PlayerCore {
                     self.prefetch = None;
                     match failed {
                         Some(spec) => {
+                            self.cache.invalidate(&spec.source);
                             if let Some(next) = self.note_failure(&spec, &e) {
                                 self.start_from(next);
                             }
@@ -1227,7 +1272,9 @@ fn weighted_shuffle(items: &mut [usize], specs: &[TrackSpec], rng: &mut Rng) {
 
 /// The part of an open/decode error a listener can act on; the full text goes to the log.
 fn short_reason(err: &str) -> String {
-    if err.contains("unsupported or corrupt audio") || err.contains("no decodable audio track") {
+    if err.starts_with("the server sent") || err.starts_with("download failed") {
+        format!("{err}.")
+    } else if err.contains("unsupported or corrupt audio") || err.contains("no decodable audio track") {
         "the server sent no playable audio (unsupported format or a broken file).".into()
     } else if err.contains("no decoder for this codec") {
         "this audio format is not supported.".into()
@@ -1831,7 +1878,6 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "pending: fixed in M3"]
         fn a_corrupt_cached_file_is_replaced_by_a_fresh_download() {
             let mock = MockServer::start(MockConfig::default()).unwrap();
             let (cache, dir) = temp_cache("corrupt");

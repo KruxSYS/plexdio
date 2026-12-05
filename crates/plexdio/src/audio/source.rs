@@ -27,6 +27,116 @@ impl SourceSpec {
     pub fn is_http(&self) -> bool {
         matches!(self, SourceSpec::Http { .. })
     }
+
+    /// Streamed through the server's transcoder (as opposed to the original file).
+    pub fn is_transcode(&self) -> bool {
+        matches!(self, SourceSpec::Http { url, .. } if url.contains("/transcode/"))
+    }
+}
+
+/// Where [`AudioCache::open_traced`] found a track's bytes (for diagnostics).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A file on this computer (a download for offline play).
+    Local,
+    /// A completed earlier download in the audio cache.
+    CacheHit,
+    /// Being downloaded from the server right now.
+    Stream,
+}
+
+/// Why a downloaded body is clearly not audio, judging by its first bytes: empty, or a text
+/// page (HTML/XML error page, JSON error) that a server sent with a success status.
+pub fn not_audio(head: &[u8]) -> Option<&'static str> {
+    let text = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
+    let start = text.iter().position(|b| !b.is_ascii_whitespace());
+    match start.map(|i| text[i]) {
+        None => Some("the server sent an empty response instead of audio"),
+        Some(b'<') => Some("the server sent a web page instead of audio"),
+        Some(b'{') => Some("the server sent an error message instead of audio"),
+        Some(_) => None,
+    }
+}
+
+/// Bytes a [`Recorder`] saw, for the log line of a file that would not open.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// The first bytes of the file (up to 16).
+    pub head: Vec<u8>,
+    /// Size of the source when known, else how far it was read.
+    pub len: u64,
+    /// The first read error (a failed download surfaces here; the probe hides it).
+    pub read_error: Option<String>,
+}
+
+impl Seen {
+    pub fn hex_head(&self) -> String {
+        self.head.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+    }
+}
+
+const HEAD_LEN: usize = 16;
+
+/// A pass-through source that remembers what was read from it ([`Seen`]).
+pub struct Recorder {
+    inner: Box<dyn MediaSource>,
+    pos: u64,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Recorder {
+    pub fn new(inner: Box<dyn MediaSource>) -> (Self, Arc<Mutex<Seen>>) {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        (Self { inner, pos: 0, seen: seen.clone() }, seen)
+    }
+}
+
+impl Read for Recorder {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let res = self.inner.read(buf);
+        if let Ok(mut seen) = self.seen.lock() {
+            match &res {
+                Ok(n) => {
+                    let have = seen.head.len() as u64;
+                    if self.pos <= have && have < HEAD_LEN as u64 {
+                        let skip = (have - self.pos) as usize;
+                        let take = (HEAD_LEN - seen.head.len()).min(n.saturating_sub(skip));
+                        seen.head.extend_from_slice(&buf[skip..skip + take]);
+                    }
+                    let end = self.pos + *n as u64;
+                    let len = self.inner.byte_len().unwrap_or(end).max(seen.len);
+                    seen.len = len;
+                }
+                Err(e) => {
+                    if seen.read_error.is_none() {
+                        seen.read_error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+        if let Ok(n) = &res {
+            self.pos += *n as u64;
+        }
+        res
+    }
+}
+
+impl Seek for Recorder {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let to = self.inner.seek(pos)?;
+        self.pos = to;
+        Ok(to)
+    }
+}
+
+impl MediaSource for Recorder {
+    fn is_seekable(&self) -> bool {
+        self.inner.is_seekable()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.inner.byte_len()
+    }
 }
 
 /// One completed or in-flight download, shared with the decoder.
@@ -42,8 +152,22 @@ struct Download {
     state: Mutex<DownloadState>,
     wake: Condvar,
     cancel: AtomicBool,
+    /// The file turned out not to be audio and was removed from the cache: never mark it done.
+    invalid: AtomicBool,
     /// Live readers; the last one to go away cancels the transfer.
     readers: AtomicUsize,
+}
+
+impl Download {
+    fn new(file: File) -> Arc<Self> {
+        Arc::new(Download {
+            state: Mutex::new(DownloadState { file, available: 0, total: None, done: false, error: None }),
+            wake: Condvar::new(),
+            cancel: AtomicBool::new(false),
+            invalid: AtomicBool::new(false),
+            readers: AtomicUsize::new(0),
+        })
+    }
 }
 
 /// Downloads in flight, shared by every reader of the same cache file. Two decoders can read
@@ -51,6 +175,13 @@ struct Download {
 fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Download>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<Download>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// True unless another download took over `path` (a reopen after this one was cancelled or
+/// invalidated); only the owner may mark the file done or delete it. Takes the registry lock,
+/// so call it before locking a download's state (the order `open_streaming` uses).
+fn owns_path(reg: &HashMap<PathBuf, Weak<Download>>, path: &Path, dl: &Arc<Download>) -> bool {
+    reg.get(path).and_then(Weak::upgrade).is_none_or(|other| Arc::ptr_eq(&other, dl))
 }
 
 /// A seekable view over a cache file that grows while it is being downloaded.
@@ -417,14 +548,19 @@ impl AudioCache {
     /// Open a source. For HTTP this starts a download in the background and returns immediately
     /// (unless the file is already fully cached, in which case it is a plain file read).
     pub fn open(&self, http: &Http, spec: &SourceSpec) -> Result<Box<dyn MediaSource>, String> {
+        self.open_traced(http, spec).map(|(source, _)| source)
+    }
+
+    /// [`Self::open`], also telling where the bytes come from.
+    pub fn open_traced(&self, http: &Http, spec: &SourceSpec) -> Result<(Box<dyn MediaSource>, Origin), String> {
         match spec {
             SourceSpec::Local(path) => {
                 let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-                Ok(Box::new(file))
+                Ok((Box::new(file), Origin::Local))
             }
             SourceSpec::Http { url, key } => {
                 if !self.enabled() {
-                    return self.open_streaming(http, url, key, None);
+                    return self.open_streaming(http, url, key, None).map(|s| (s, Origin::Stream));
                 }
                 self.ensure_dir().map_err(|e| format!("audio cache: {e}"))?;
                 let path = self.file_for(key);
@@ -437,11 +573,34 @@ impl AudioCache {
                             let _ = f.set_modified(SystemTime::now());
                         }
                         log::debug!("audio cache hit {} ({} bytes)", path.display(), file.metadata().map(|m| m.len()).unwrap_or(0));
-                        return Ok(Box::new(file));
+                        return Ok((Box::new(file), Origin::CacheHit));
                     }
                 }
-                self.open_streaming(http, url, key, Some(path))
+                self.open_streaming(http, url, key, Some(path)).map(|s| (s, Origin::Stream))
             }
+        }
+    }
+
+    /// Forget a streamed track whose bytes would not play: stop its download if one is running,
+    /// delete the cache file and its marker, and drop it from the index, so the next open
+    /// downloads it afresh. Local files (offline downloads) are the user's and are never touched.
+    pub fn invalidate(&self, spec: &SourceSpec) {
+        let SourceSpec::Http { key, .. } = spec else { return };
+        let path = self.file_for(key);
+        let marker = path.with_extension("done");
+        if let Ok(mut reg) = registry().lock() {
+            if let Some(dl) = reg.remove(&path).and_then(|w| w.upgrade()) {
+                dl.invalid.store(true, Ordering::Relaxed);
+                dl.cancel.store(true, Ordering::Relaxed);
+                dl.wake.notify_all();
+            }
+        }
+        let had = path.exists();
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(&path);
+        self.mark_cached(&path, false);
+        if had {
+            log::info!("audio cache: removed unplayable {}", path.display());
         }
     }
 
@@ -466,7 +625,9 @@ impl AudioCache {
             // truncating the file and starting a second one.
             let mut reg = registry().lock().map_err(|_| "download registry poisoned".to_string())?;
             if let Some(dl) = reg.get(&path).and_then(Weak::upgrade) {
-                let reusable = !dl.cancel.load(Ordering::Relaxed) && dl.state.lock().map(|s| s.error.is_none()).unwrap_or(false);
+                let reusable = !dl.cancel.load(Ordering::Relaxed)
+                    && !dl.invalid.load(Ordering::Relaxed)
+                    && dl.state.lock().map(|s| s.error.is_none()).unwrap_or(false);
                 if reusable {
                     log::debug!("joining in-flight download {}", path.display());
                     return Ok(Box::new(ProgressiveSource::new(dl, None)));
@@ -479,12 +640,7 @@ impl AudioCache {
                 .write(true)
                 .open(&path)
                 .map_err(|e| format!("stream cache {}: {e}", path.display()))?;
-            let dl = Arc::new(Download {
-                state: Mutex::new(DownloadState { file, available: 0, total: None, done: false, error: None }),
-                wake: Condvar::new(),
-                cancel: AtomicBool::new(false),
-                readers: AtomicUsize::new(0),
-            });
+            let dl = Download::new(file);
             reg.insert(path.clone(), Arc::downgrade(&dl));
             drop(reg);
             return self.spawn_download(http, url, key, dl, path, marker, None);
@@ -496,12 +652,7 @@ impl AudioCache {
             .write(true)
             .open(&path)
             .map_err(|e| format!("stream cache {}: {e}", path.display()))?;
-        let dl = Arc::new(Download {
-            state: Mutex::new(DownloadState { file, available: 0, total: None, done: false, error: None }),
-            wake: Condvar::new(),
-            cancel: AtomicBool::new(false),
-            readers: AtomicUsize::new(0),
-        });
+        let dl = Download::new(file);
         self.spawn_download(http, url, key, dl, path, marker, temp)
     }
 
@@ -529,23 +680,42 @@ impl AudioCache {
                 let result = download(&http, &url, &thread_dl);
                 let mut completed = false;
                 if let Err(e) = &result {
-                    log::warn!("audio download failed: {e}");
+                    if !thread_dl.cancel.load(Ordering::Relaxed) {
+                        log::warn!("audio download failed: {e}");
+                    }
                 }
+                if let Ok(st) = thread_dl.state.lock() {
+                    let _ = st.file.sync_data();
+                }
+                // Registry before state, as in `open_streaming`.
+                let reg = registry().lock();
+                let owner = reg.as_ref().map(|r| owns_path(r, &thread_path, &thread_dl)).unwrap_or(true)
+                    && !thread_dl.invalid.load(Ordering::Relaxed);
                 if let Ok(mut st) = thread_dl.state.lock() {
                     match result {
                         Ok(()) => {
-                            let _ = st.file.sync_data();
-                            st.done = true;
-                            log::debug!("audio download done {} ({} bytes)", thread_path.display(), st.available);
-                            if !marker.as_os_str().is_empty() {
-                                completed = File::create(&marker).is_ok();
+                            let mut head = [0u8; 64];
+                            let n = read_at(&st.file, &mut head[..st.available.min(64) as usize], 0).unwrap_or(0);
+                            if let Some(why) = not_audio(&head[..n]) {
+                                // A server error page or an empty transcode: fail this read instead
+                                // of caching it as the song.
+                                log::warn!("audio download {} is not audio ({} bytes): {why}", thread_path.display(), st.available);
+                                st.error = Some(why.to_string());
+                            } else {
+                                log::debug!("audio download done {} ({} bytes)", thread_path.display(), st.available);
+                                if !marker.as_os_str().is_empty() && owner {
+                                    completed = File::create(&marker).is_ok();
+                                }
                             }
+                            st.done = true;
                         }
                         Err(e) => {
                             if thread_dl.cancel.load(Ordering::Relaxed) {
                                 log::debug!("audio download cancelled");
-                                let _ = std::fs::remove_file(&thread_path);
-                                let _ = std::fs::remove_file(&marker);
+                                if owner {
+                                    let _ = std::fs::remove_file(&thread_path);
+                                    let _ = std::fs::remove_file(&marker);
+                                }
                             } else {
                                 st.error = Some(e);
                             }
@@ -553,6 +723,7 @@ impl AudioCache {
                         }
                     }
                 }
+                drop(reg);
                 thread_dl.wake.notify_all();
                 if completed {
                     cache.mark_cached(&thread_path, true);
@@ -576,6 +747,9 @@ fn hash_key(key: &str) -> u64 {
 
 /// Consecutive failed attempts (no new bytes in between) before the download gives up.
 const MAX_RETRIES: u32 = 6;
+/// Reconnects while not a single byte has arrived: a server that never answers with audio
+/// should fail the track quickly (the decoder is waiting on it) rather than after minutes.
+const MAX_RETRIES_BEFORE_DATA: u32 = 2;
 
 /// Download the whole stream, reconnecting after network drops ("peer disconnected", resets,
 /// timeouts). Each reconnect asks for the bytes after what is already on disk (`Range`), so the
@@ -601,8 +775,9 @@ fn download(http: &Http, url: &str, dl: &Arc<Download>) -> Result<(), String> {
         let after = dl.state.lock().map(|s| s.available).unwrap_or(0);
         // Progress since the last failure means the connection works; start counting again.
         failures = if after > before { 1 } else { failures + 1 };
-        if failures > MAX_RETRIES {
-            return Err(format!("{} (gave up after {MAX_RETRIES} reconnects)", err.message));
+        let limit = if after == 0 { MAX_RETRIES_BEFORE_DATA } else { MAX_RETRIES };
+        if failures > limit {
+            return Err(format!("{} (gave up after {limit} reconnects)", err.message));
         }
         let wait = Duration::from_millis(500 * (1 << (failures - 1).min(4)));
         log::warn!("{}; reconnecting at byte {after} in {} ms (attempt {failures}/{MAX_RETRIES})", err.message, wait.as_millis());
@@ -634,8 +809,9 @@ impl DownloadError {
 /// One connection: request the bytes from `offset` on and append them until the stream ends.
 fn download_from(http: &Http, url: &str, dl: &Arc<Download>, offset: u64) -> Result<(), DownloadError> {
     let (status, len, mut reader) = http.get_stream(url, Some(offset)).map_err(|e: PlexError| {
-        let retryable = !matches!(e, PlexError::Unauthorized | PlexError::NotFound);
-        DownloadError { message: e.to_string(), retryable }
+        // Network trouble, timeouts, 5xx and 429 are worth another try; a 4xx answer (a
+        // transcoder refusing the request, a missing file) will not change.
+        DownloadError { message: e.to_string(), retryable: e.is_transient() }
     })?;
     if !(200..=299).contains(&status) {
         return Err(DownloadError::retry(format!("HTTP {status}")));
@@ -701,6 +877,7 @@ mod tests {
             state: Mutex::new(DownloadState { file, available: 0, total: Some(data.len() as u64), done: false, error: None }),
             wake: Condvar::new(),
             cancel: AtomicBool::new(false),
+            invalid: AtomicBool::new(false),
             readers: AtomicUsize::new(0),
         })
     }
@@ -824,6 +1001,36 @@ mod tests {
         let mut src = ProgressiveSource::new(dl, None);
         let mut buf = [0u8; 4];
         assert_eq!(src.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn not_audio_spots_error_pages_and_empty_bodies() {
+        assert!(not_audio(b"").is_some());
+        assert!(not_audio(b"  \r\n").is_some());
+        assert!(not_audio(b"<!DOCTYPE html><html>").unwrap().contains("web page"));
+        assert!(not_audio(b"\xEF\xBB\xBF <?xml version=\"1.0\"?><Response status=\"400\"/>").is_some());
+        assert!(not_audio(b"{\"error\":\"transcode\"}").unwrap().contains("error message"));
+        for audio in [&b"ID3\x04\x00"[..], b"\xFF\xFB\x90\x00", b"fLaC\x00", b"OggS\x00", b"RIFF\x24\x08", b"\x00\x00\x00\x20ftypM4A "] {
+            assert_eq!(not_audio(audio), None, "{audio:?}");
+        }
+    }
+
+    #[test]
+    fn recorder_keeps_the_first_bytes_and_the_length() {
+        let data: Vec<u8> = (0u8..64).collect();
+        let (mut rec, seen) = Recorder::new(Box::new(std::io::Cursor::new(data.clone())));
+        let mut buf = [0u8; 5];
+        rec.read_exact(&mut buf).unwrap();
+        rec.seek(SeekFrom::Start(40)).unwrap();
+        rec.read_exact(&mut buf).unwrap();
+        rec.seek(SeekFrom::Start(3)).unwrap();
+        let mut rest = Vec::new();
+        rec.read_to_end(&mut rest).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.head, data[..16], "head bytes in file order, despite the seeks");
+        assert_eq!(seen.len, 64);
+        assert_eq!(seen.hex_head(), "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f");
+        assert!(seen.read_error.is_none());
     }
 
     #[test]
