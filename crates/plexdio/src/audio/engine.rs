@@ -1057,6 +1057,11 @@ impl PlayerCore {
 
     fn finish_queue(&mut self) {
         log::info!("queue finished");
+        if self.failures == 0 {
+            // A song skipped earlier was followed by songs that played: the queue ended
+            // normally (autoplay may continue it), not with an error.
+            self.error = None;
+        }
         self.current = None;
         self.next = None;
         self.next_pos = None;
@@ -1895,10 +1900,25 @@ mod tests {
             let mut core = core_with(cache);
             let queue = vec![part(&mock, "one", 20001, "gapless_a.flac"), part(&mock, "bad", 20002, "t02.flac"), part(&mock, "three", 20003, "gapless_b.flac")];
             core.handle(Command::PlayPlaylist(queue, 0));
-            let played = run(&mut core);
-            assert_eq!(played, ["one", "three"], "the bad track is skipped and playback carries on");
+            // Play until the track after the broken one is on.
+            let mut spins = 0;
+            let mut before = Vec::new();
+            while core.current.as_ref().map(|a| a.spec.title.as_str()) != Some("three") {
+                spins += 1;
+                assert!(spins < 50_000 && core.state == PlayState::Playing, "never reached the third track: {:?}", core.error);
+                let title = core.current.as_ref().map(|a| a.spec.title.clone());
+                let n = core.collected().len();
+                core.pump();
+                if let Some(t) = title.filter(|t| core.collected().len() > n && before.last() != Some(t)) {
+                    before.push(t);
+                }
+            }
+            assert_eq!(before, ["one"], "the first track played, the broken one did not");
             let err = core.status().error.unwrap_or_default();
-            assert!(err.contains("bad"), "the skipped track stays named in the error: {err:?}");
+            assert!(err.contains("Skipped “bad”"), "while the next track plays, the error names the skipped one: {err:?}");
+            let played = run(&mut core);
+            assert_eq!(played, ["three"], "playback carries on to the end");
+            assert!(mock.requests_to("/library/parts/20003/1/gapless_b.flac").len() == 1);
             let _ = std::fs::remove_dir_all(dir);
         }
 
@@ -1964,6 +1984,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_queue_that_played_on_after_a_skip_ends_without_an_error() {
+            // The app only starts autoplay after a queue that ended without an error.
+            let mut core = core_with(cache());
+            core.handle(Command::PlayPlaylist(vec![broken_local("bad", 1), good_local("good", 2)], 0));
+            assert!(core.status().error.unwrap_or_default().starts_with("Skipped “bad”"));
+            assert_eq!(run(&mut core), ["good"]);
+            assert_eq!(core.state, PlayState::Idle);
+            assert_eq!(core.status().error, None, "the queue ended normally");
+
+            // A broken last song still ends with its error.
+            core.handle(Command::PlayPlaylist(vec![good_local("good", 2), broken_local("bad", 1)], 0));
+            assert_eq!(run(&mut core), ["good"]);
+            assert!(core.status().error.unwrap_or_default().starts_with("Cannot play “bad”"));
         }
 
         #[test]

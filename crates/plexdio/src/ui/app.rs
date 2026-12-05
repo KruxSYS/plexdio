@@ -1850,7 +1850,9 @@ impl PlexdioApp {
         self.poll_playback();
         // Keep polling until the engine answers: the status read above is the old one, and an
         // unplayable song may be skipped or reported without any other event waking the UI.
-        self.wake_poll = Some(std::time::Instant::now() + Duration::from_secs(3));
+        // Opening can take a while (a slow server, a transcoder starting, several songs
+        // skipped in a row); polling stops as soon as the engine leaves Idle.
+        self.wake_poll = Some(std::time::Instant::now() + Duration::from_secs(30));
     }
 
     /// Specs for queue edits: like [`Self::track_specs`] but reports why nothing could be queued.
