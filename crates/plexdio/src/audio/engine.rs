@@ -1855,6 +1855,15 @@ mod tests {
             named(title, id, SourceSpec::Http { url, key: format!("{id}_t320.mp3") })
         }
 
+        impl TrackSpec {
+            fn source_url(&self) -> String {
+                match &self.source {
+                    SourceSpec::Http { url, .. } => url.clone(),
+                    SourceSpec::Local(p) => p.display().to_string(),
+                }
+            }
+        }
+
         fn session_of(url: &str) -> String {
             url.split(['?', '&']).find_map(|kv| kv.strip_prefix("session=")).unwrap_or_default().to_string()
         }
@@ -1954,6 +1963,36 @@ mod tests {
                 assert!(start.elapsed() < Duration::from_secs(10), "no stop request for the failed transcode session");
                 std::thread::sleep(Duration::from_millis(20));
             }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_retry_of_a_failed_transcode_is_not_poisoned_by_its_session() {
+            // The song keeps its session (Plex refuses a new one), so the failed transcode must
+            // be stopped before the retry starts on the same session, or the retry gets the
+            // stuck session's broken output.
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| {
+                f.bad_transcodes.insert(20081, BadBody::Html);
+                f.sticky_sessions = true;
+            });
+            let pms = pms(&mock);
+            let (cache, dir) = temp_cache("retry");
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![transcode(&pms, "flaky", 20081)], 0));
+            assert_eq!(core.state, PlayState::Idle, "the first attempt fails");
+            // The server recovers; the session stays stuck until someone stops it.
+            mock.with_faults(|f| f.bad_transcodes.clear());
+            core.handle(Command::PlayPause);
+            assert_eq!(core.state, PlayState::Playing, "an immediate retry plays: {:?}", core.error);
+            assert_eq!(run(&mut core), ["flaky"]);
+            let session = session_of(&transcode(&pms, "", 20081).source_url());
+            mock.with_faults(|f| {
+                let starts: Vec<_> = f.transcode_starts.iter().filter(|(t, _)| *t == 20081).map(|(_, s)| s.clone()).collect();
+                assert!(starts.len() >= 2 && starts.iter().all(|s| *s == session), "same session reused: {starts:?}");
+                let stop_at = f.stopped_sessions.iter().position(|s| *s == session);
+                assert!(stop_at.is_some(), "the failed session was stopped");
+            });
             let _ = std::fs::remove_dir_all(dir);
         }
 
