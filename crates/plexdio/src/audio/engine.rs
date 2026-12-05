@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BLOCK_FRAMES: usize = 1024;
+/// Unplayable tracks skipped in a row before playback stops (a full pass of a shorter queue
+/// stops sooner). Keeps a queue of broken tracks from spinning.
+const MAX_SKIPS: usize = 5;
 /// Keep the device ring at least this full.
 const TARGET_BUFFER: usize = 4096;
 /// Frames are rendered up to this far ahead of the play position.
@@ -260,8 +263,7 @@ impl Active {
 
 fn open_active(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32, normalization: bool, crossfade_ms: u32) -> Result<Active, String> {
     let source = cache.open(http, &spec.source)?;
-    let decoder = TrackDecoder::open(source, spec.ext_hint(), rate)
-        .map_err(|e| format!("{}: {e}", spec.title))?;
+    let decoder = TrackDecoder::open(source, spec.ext_hint(), rate).map_err(|e| e.to_string())?;
     log::debug!("opened {} ({}) at {} Hz", spec.title, spec.ext_hint().unwrap_or("?"), rate);
     let total_frames = decoder.total_frames();
     let fade_len = if crossfade_ms == 0 || total_frames.is_none() {
@@ -295,6 +297,10 @@ pub struct PlayerCore {
     next: Option<Active>,
     next_pos: Option<usize>,
     prefetch: Option<(usize, Receiver<Result<Active, String>>)>,
+    /// A prefetch that could not open its track: (play-order position, queue slot, error).
+    next_failed: Option<(usize, usize, String)>,
+    /// Tracks that failed in a row; reset once a track plays for a second or the user acts.
+    failures: usize,
     crossfade_ms: u32,
     normalization: bool,
     volume: f32,
@@ -332,6 +338,8 @@ impl PlayerCore {
             next: None,
             next_pos: None,
             prefetch: None,
+            next_failed: None,
+            failures: 0,
             crossfade_ms: cfg.crossfade_ms,
             normalization: cfg.normalization,
             volume: cfg.volume,
@@ -386,7 +394,9 @@ impl PlayerCore {
                         self.frames_played = frames;
                     }
                     Err(e) => {
-                        self.fail(format!("Cannot play “{}”: {e}", cur.spec.title));
+                        if let Some(next) = self.note_failure(&cur.spec, &e) {
+                            self.start_from(next);
+                        }
                     }
                 }
             }
@@ -507,7 +517,14 @@ impl PlayerCore {
 
     /// Replace the queue and load a paused track at a saved position (session resume).
     fn restore(&mut self, tracks: Vec<TrackSpec>, index: usize, position_ms: u64) {
+        let wanted = tracks.get(index).map(|t| t.id);
         self.play_playlist(tracks, index);
+        if self.current.as_ref().map(|c| c.spec.id) != wanted {
+            // The saved track could not be opened and was skipped: start the next one paused,
+            // from the beginning.
+            self.pause();
+            return;
+        }
         let Some(cur) = self.current.as_mut() else { return };
         if let Err(e) = cur.decoder.seek(position_ms) {
             log::warn!("cannot resume at {position_ms} ms: {e}");
@@ -706,33 +723,74 @@ impl PlayerCore {
         }
     }
 
+    /// Play the track at `pos` in play order because the user asked for it: earlier failures
+    /// no longer count and their message goes away.
     fn start_pos(&mut self, pos: usize) {
-        if pos >= self.order.len() {
-            self.finish_queue();
-            return;
-        }
-        self.pos = pos;
-        self.next = None;
-        self.next_pos = None;
-        self.prefetch = None;
+        self.failures = 0;
         self.error = None;
-        self.snapshot_dirty = true;
-        let slot = self.order[pos];
-        let spec = self.queue[slot].clone();
-        match open_active(&self.cache, &self.http, &spec, self.rate, self.normalization, self.crossfade_ms) {
-            Ok(active) => {
-                log::info!("playing {} — {} ({})", active.spec.title, active.spec.artist, source_kind(&spec.source));
-                self.current = Some(active);
-                self.frames_played = 0;
-                self.state = PlayState::Playing;
-                self.sink.resume();
-                self.spawn_prefetch();
+        self.start_from(pos);
+    }
+
+    /// Open the track at `pos`; an unplayable one is skipped for the next in play order, up to
+    /// [`MAX_SKIPS`] in a row.
+    fn start_from(&mut self, mut pos: usize) {
+        loop {
+            if pos >= self.order.len() {
+                self.finish_queue();
+                return;
             }
-            Err(e) => {
-                log::warn!("cannot play {}: {e}", spec.title);
-                self.fail(format!("Cannot play “{}”: {e}", spec.title));
+            self.pos = pos;
+            self.current = None;
+            self.next = None;
+            self.next_pos = None;
+            self.prefetch = None;
+            self.snapshot_dirty = true;
+            let slot = self.order[pos];
+            let spec = self.queue[slot].clone();
+            match open_active(&self.cache, &self.http, &spec, self.rate, self.normalization, self.crossfade_ms) {
+                Ok(active) => {
+                    log::info!("playing {} — {} ({})", active.spec.title, active.spec.artist, source_kind(&active.spec.source));
+                    self.current = Some(active);
+                    self.frames_played = 0;
+                    self.state = PlayState::Playing;
+                    self.sink.resume();
+                    self.spawn_prefetch();
+                    return;
+                }
+                Err(e) => match self.note_failure(&spec, &e) {
+                    Some(next) => pos = next,
+                    None => return,
+                },
             }
         }
+    }
+
+    /// Where to go after an unplayable track: forward in play order, wrapping only when repeat
+    /// is on (repeat-one must not retry the same broken track).
+    fn skip_next_pos(&self) -> Option<usize> {
+        self.manual_next_pos()
+    }
+
+    /// Count a track that could not be played. Returns the position to try next, or `None` once
+    /// playback stopped (end of the queue, or too many failures in a row) with the error shown.
+    fn note_failure(&mut self, spec: &TrackSpec, err: &str) -> Option<usize> {
+        self.failures += 1;
+        log::warn!("cannot play “{}” ({}): {err}", spec.title, source_kind(&spec.source));
+        let reason = short_reason(err);
+        let cap = MAX_SKIPS.min(self.order.len()).max(1);
+        let next = self.skip_next_pos();
+        if self.failures >= cap || next.is_none() {
+            let message = if self.failures > 1 {
+                format!("Stopped: {} songs in a row could not be played. Last: “{}”: {reason}", self.failures, spec.title)
+            } else {
+                format!("Cannot play “{}”: {reason}", spec.title)
+            };
+            self.fail(message);
+            return None;
+        }
+        self.error = Some(format!("Skipped “{}”: {reason}", spec.title));
+        log::info!("skipping to the next track ({} failed in a row)", self.failures);
+        next
     }
 
     fn spawn_prefetch(&mut self) {
@@ -741,6 +799,9 @@ impl PlayerCore {
         }
         let Some(next_pos) = self.auto_next_pos() else { return };
         let Some(slot) = self.order.get(next_pos).copied() else { return };
+        if self.next_failed.as_ref().is_some_and(|(p, s, _)| *p == next_pos && *s == slot) {
+            return;
+        }
         let spec = self.queue[slot].clone();
         let (tx, rx) = mpsc::channel();
         let cache = self.cache.clone();
@@ -769,7 +830,12 @@ impl PlayerCore {
                     log::debug!("dropping stale prefetch #{} (now #{})", next_pos, self.pos);
                 }
             }
-            Ok(Err(e)) => log::warn!("prefetch failed: {e}"),
+            Ok(Err(e)) => {
+                log::warn!("prefetch of #{next_pos} failed: {e}");
+                if let Some(slot) = self.order.get(next_pos).copied() {
+                    self.next_failed = Some((next_pos, slot, e));
+                }
+            }
             Err(TryRecvError::Empty) => self.prefetch = Some((next_pos, rx)),
             Err(TryRecvError::Disconnected) => {}
         }
@@ -798,8 +864,19 @@ impl PlayerCore {
                     ended = true;
                 } else {
                     let gain_cur = cur.gain;
-                    let b = match self.next.as_mut() {
-                        Some(nx) => nx.read(n)?,
+                    let b = match self.next.as_mut().map(|nx| nx.read(n)) {
+                        Some(Ok(b)) => b,
+                        Some(Err(e)) => {
+                            // The incoming track broke: let this one finish on its own.
+                            if let (Some(nx), Some(p)) = (self.next.take(), self.next_pos.take()) {
+                                log::warn!("next track failed during the crossfade: {e}");
+                                if let Some(slot) = self.order.get(p).copied() {
+                                    self.next_failed = Some((p, slot, e));
+                                }
+                                drop(nx);
+                            }
+                            Vec::new()
+                        }
                         None => Vec::new(),
                     };
                     let m = n.min(b.len() / 2);
@@ -863,6 +940,10 @@ impl PlayerCore {
             self.current = Some(next);
             self.pos = next_pos;
             self.snapshot_dirty = true;
+            if self.failures == 0 {
+                // The song after a skipped one played through: the notice has been seen.
+                self.error = None;
+            }
             if let Some(cur) = self.current.as_ref() {
                 log::debug!("gapless/crossfade into {} — {}", cur.spec.title, cur.spec.artist);
             }
@@ -873,23 +954,22 @@ impl PlayerCore {
             self.finish_queue();
             return Ok(());
         };
-        self.pos = next_pos;
         let slot = self.order[next_pos];
-        let spec = self.queue[slot].clone();
-        match open_active(&self.cache, &self.http, &spec, self.rate, self.normalization, self.crossfade_ms) {
-            Ok(active) => {
-                log::info!("playing {} — {}", active.spec.title, active.spec.artist);
-                self.current = Some(active);
-                self.frames_played = 0;
-                self.snapshot_dirty = true;
-                self.spawn_prefetch();
-                Ok(())
+        if let Some((_, _, e)) = self.next_failed.take().filter(|(p, s, _)| *p == next_pos && *s == slot) {
+            // The prefetch already found this track unplayable; don't block on it again.
+            self.current = None;
+            self.pos = next_pos;
+            let spec = self.queue[slot].clone();
+            if let Some(after) = self.note_failure(&spec, &e) {
+                self.start_from(after);
             }
-            Err(e) => {
-                self.fail(format!("Cannot play “{}”: {e}", spec.title));
-                Ok(())
-            }
+            return Ok(());
         }
+        if self.failures == 0 {
+            self.error = None;
+        }
+        self.start_from(next_pos);
+        Ok(())
     }
 
     fn finish_queue(&mut self) {
@@ -903,6 +983,8 @@ impl PlayerCore {
         self.snapshot_dirty = true;
     }
 
+    /// Stop in Idle with `message` shown. The queue and position stay, so Play, Next or Prev
+    /// carry on from here.
     fn fail(&mut self, message: String) {
         log::error!("{message}");
         self.error = Some(message);
@@ -911,6 +993,8 @@ impl PlayerCore {
         self.next_pos = None;
         self.prefetch = None;
         self.state = PlayState::Idle;
+        self.sink.flush();
+        self.frames_played = 0;
         self.snapshot_dirty = true;
     }
 
@@ -964,7 +1048,20 @@ impl PlayerCore {
             let mut block = match self.produce(BLOCK_FRAMES) {
                 Ok(b) => b,
                 Err(e) => {
-                    self.fail(e);
+                    // The current track broke mid-way (`produce` dropped it): skip it.
+                    let failed = self.cur_slot().map(|slot| self.queue[slot].clone());
+                    self.current = None;
+                    self.next = None;
+                    self.next_pos = None;
+                    self.prefetch = None;
+                    match failed {
+                        Some(spec) => {
+                            if let Some(next) = self.note_failure(&spec, &e) {
+                                self.start_from(next);
+                            }
+                        }
+                        None => self.fail(e),
+                    }
                     return;
                 }
             };
@@ -975,6 +1072,10 @@ impl PlayerCore {
             let frames = block.len() / 2;
             let accepted = self.sink.push(&block);
             self.frames_played += accepted as u64;
+            if self.failures > 0 && self.frames_played >= self.rate as u64 {
+                // A second of this track played: the skips before it are over.
+                self.failures = 0;
+            }
             if let Ok(mut sc) = self.scope.lock() {
                 sc.push_stereo(&block[..accepted.min(frames) * 2]);
             }
@@ -1121,6 +1222,17 @@ fn weighted_shuffle(items: &mut [usize], specs: &[TrackSpec], rng: &mut Rng) {
         }
         items.swap(i, pick);
         last_artist = Some(specs[items[i]].artist.clone());
+    }
+}
+
+/// The part of an open/decode error a listener can act on; the full text goes to the log.
+fn short_reason(err: &str) -> String {
+    if err.contains("unsupported or corrupt audio") || err.contains("no decodable audio track") {
+        "the server sent no playable audio (unsupported format or a broken file).".into()
+    } else if err.contains("no decoder for this codec") {
+        "this audio format is not supported.".into()
+    } else {
+        err.to_string()
     }
 }
 
@@ -1605,5 +1717,267 @@ mod tests {
         core.pump();
         let pos = core.position_ms();
         assert!((5_000..6_500).contains(&pos), "position after seek+pump: {pos}");
+    }
+
+    /// Playback with broken tracks: skipping, recovery, cache hygiene and transcode sessions,
+    /// against the mock server's failure injection.
+    mod recovery {
+        use super::*;
+        use crate::plex::resources::ServerConnection;
+        use crate::plex::server::PmsClient;
+        use mockplex::{BadBody, MockConfig, MockServer, SERVER_TOKEN};
+
+        fn temp_cache(tag: &str) -> (AudioCache, PathBuf) {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
+            let dir = std::env::temp_dir().join(format!("plexdio-recovery-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            (AudioCache::new(dir.clone(), 1 << 30, true), dir)
+        }
+
+        fn core_with(cache: AudioCache) -> PlayerCore {
+            PlayerCore::new(Box::new(crate::audio::sink::CollectSink::new(44_100)), cache, http(), EngineConfig { normalization: false, ..Default::default() })
+        }
+
+        fn named(title: &str, id: i64, source: SourceSpec) -> TrackSpec {
+            TrackSpec { id, title: title.into(), source, ..spec("t02.flac", None) }
+        }
+
+        /// A direct stream of `file` from the mock (part id = track id).
+        fn part(mock: &MockServer, title: &str, id: i64, file: &str) -> TrackSpec {
+            let ext = file.rsplit_once('.').map_or("bin", |(_, e)| e);
+            let url = format!("{}/library/parts/{id}/1/{file}?X-Plex-Token={SERVER_TOKEN}", mock.url);
+            named(title, id, SourceSpec::Http { url, key: format!("{id}.{ext}") })
+        }
+
+        fn pms(mock: &MockServer) -> PmsClient {
+            let conn = ServerConnection {
+                server_id: mockplex::SERVER_ID.into(),
+                server_name: "mock".into(),
+                uri: mock.url.clone(),
+                token: SERVER_TOKEN.into(),
+                local: true,
+                relay: false,
+                latency_ms: 1,
+            };
+            PmsClient::new(http(), conn)
+        }
+
+        /// A transcoded stream, built the way the app builds it.
+        fn transcode(pms: &PmsClient, title: &str, id: i64) -> TrackSpec {
+            let url = pms.transcode_url(&id.to_string(), 320, "plexdio-test-client", "test-client");
+            named(title, id, SourceSpec::Http { url, key: format!("{id}_t320.mp3") })
+        }
+
+        fn session_of(url: &str) -> String {
+            url.split(['?', '&']).find_map(|kv| kv.strip_prefix("session=")).unwrap_or_default().to_string()
+        }
+
+        /// Pump until the engine goes idle; returns the titles that rendered audio, in order.
+        fn run(core: &mut PlayerCore) -> Vec<String> {
+            let mut played: Vec<String> = Vec::new();
+            let mut spins = 0;
+            while core.state == PlayState::Playing {
+                spins += 1;
+                assert!(spins < 50_000, "engine did not finish");
+                let before = core.collected().len();
+                let title = core.current.as_ref().map(|a| a.spec.title.clone());
+                core.pump();
+                if let Some(t) = title {
+                    if core.collected().len() > before && played.last() != Some(&t) {
+                        played.push(t);
+                    }
+                }
+            }
+            played
+        }
+
+        #[test]
+        fn a_bad_track_is_skipped_and_the_next_one_plays() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| f.bad_parts.insert(20002, BadBody::Html));
+            let (cache, dir) = temp_cache("skip");
+            let mut core = core_with(cache);
+            let queue = vec![part(&mock, "one", 20001, "gapless_a.flac"), part(&mock, "bad", 20002, "t02.flac"), part(&mock, "three", 20003, "gapless_b.flac")];
+            core.handle(Command::PlayPlaylist(queue, 0));
+            let played = run(&mut core);
+            assert_eq!(played, ["one", "three"], "the bad track is skipped and playback carries on");
+            let err = core.status().error.unwrap_or_default();
+            assert!(err.contains("bad"), "the skipped track stays named in the error: {err:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        #[ignore = "pending: fixed in M4"]
+        fn after_an_all_bad_queue_a_new_playlist_plays() {
+            // The transcoder gets stuck after a failure (sticky sessions): a shared session would
+            // poison every later song.
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| {
+                f.bad_transcodes.insert(20011, BadBody::Html);
+                f.bad_transcodes.insert(20012, BadBody::Empty);
+                f.sticky_sessions = true;
+            });
+            let pms = pms(&mock);
+            let (cache, dir) = temp_cache("allbad");
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![transcode(&pms, "bad 1", 20011), transcode(&pms, "bad 2", 20012)], 0));
+            assert!(run(&mut core).is_empty());
+            assert_eq!(core.state, PlayState::Idle);
+            assert!(core.status().error.is_some(), "the failure is reported");
+            core.handle(Command::PlayPlaylist(vec![transcode(&pms, "good", 20013)], 0));
+            assert_eq!(core.state, PlayState::Playing, "a new playlist plays: {:?}", core.error);
+            assert_eq!(run(&mut core), ["good"]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        #[ignore = "pending: fixed in M3"]
+        fn a_corrupt_cached_file_is_replaced_by_a_fresh_download() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            let (cache, dir) = temp_cache("corrupt");
+            std::fs::create_dir_all(&dir).unwrap();
+            // An HTML error page that an earlier run cached as if it were the song.
+            let audio = dir.join("20021_flac.audio");
+            std::fs::write(&audio, BadBody::Html.body().1).unwrap();
+            std::fs::write(dir.join("20021_flac.done"), b"").unwrap();
+            cache.scan();
+            assert!(cache.cached_ids().contains(&20021));
+            let mut core = core_with(cache.clone());
+            core.handle(Command::PlayPlaylist(vec![part(&mock, "cached", 20021, "t02.flac")], 0));
+            assert_eq!(run(&mut core), ["cached"], "the song plays from a fresh download: {:?}", core.error);
+            assert_eq!(mock.requests_to("/library/parts/20021/1/t02.flac").len(), 1, "downloaded again");
+            assert_eq!(std::fs::read(&audio).unwrap(), mockplex::library::audio_by_name("t02.flac").unwrap().bytes, "the cache now holds the real file");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        #[ignore = "pending: fixed in M4"]
+        fn transcode_sessions_are_per_track_and_failed_ones_are_stopped() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| f.bad_transcodes.insert(20031, BadBody::Html));
+            let pms = pms(&mock);
+            let session = |id: i64| session_of(&pms.transcode_url(&id.to_string(), 320, "plexdio-test-client", "test-client"));
+            assert_ne!(session(20031), session(20032), "different tracks never share a transcode session");
+            assert_eq!(session(20031), session(20031), "the same track keeps its session (Plex answers 400 to a new one)");
+
+            let (cache, dir) = temp_cache("stop");
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![transcode(&pms, "bad", 20031)], 0));
+            run(&mut core);
+            let failed = session(20031);
+            let start = Instant::now();
+            while !mock.with_faults(|f| f.stopped_sessions.contains(&failed)) {
+                assert!(start.elapsed() < Duration::from_secs(10), "no stop request for the failed transcode session");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        #[ignore = "pending: fixed in M4"]
+        fn a_stuck_transcode_session_does_not_poison_the_next_track() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| {
+                f.bad_transcodes.insert(20041, BadBody::Garbage);
+                f.sticky_sessions = true;
+            });
+            let pms = pms(&mock);
+            let (cache, dir) = temp_cache("sticky");
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![transcode(&pms, "stuck", 20041), transcode(&pms, "fine", 20042)], 0));
+            assert_eq!(run(&mut core), ["fine"]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        /// A local file that is not audio (an offline download is never deleted, so these are
+        /// skipped every time).
+        fn broken_local(title: &str, id: i64) -> TrackSpec {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
+            let path = std::env::temp_dir().join(format!("plexdio-broken-{}-{id}.mp3", std::process::id()));
+            std::fs::write(&path, BadBody::Garbage.body().1).unwrap();
+            named(title, id, SourceSpec::Local(path))
+        }
+
+        fn good_local(title: &str, id: i64) -> TrackSpec {
+            TrackSpec { id, title: title.into(), ..spec("gapless_a.flac", None) }
+        }
+
+        #[test]
+        fn a_queue_of_broken_tracks_stops_instead_of_spinning() {
+            let mut core = core_with(cache());
+            core.handle(Command::SetRepeat(RepeatMode::All));
+            core.handle(Command::PlayPlaylist((1..=3).map(|i| broken_local(&format!("b{i}"), i)).collect(), 0));
+            assert_eq!(core.state, PlayState::Idle, "one pass of a repeating queue, then stop");
+            let err = core.status().error.unwrap_or_default();
+            assert!(err.starts_with("Stopped: 3 songs in a row"), "{err}");
+
+            core.handle(Command::PlayPlaylist((1..=9).map(|i| broken_local(&format!("b{i}"), i)).collect(), 0));
+            assert_eq!(core.state, PlayState::Idle);
+            let err = core.status().error.unwrap_or_default();
+            assert!(err.starts_with("Stopped: 5 songs in a row") && err.contains("“b5”"), "capped at five: {err}");
+            assert_eq!(core.status().track, None);
+
+            core.handle(Command::SetRepeat(RepeatMode::One));
+            core.handle(Command::PlayPlaylist(vec![broken_local("only", 1)], 0));
+            assert_eq!(core.state, PlayState::Idle, "repeat-one does not retry a broken track forever");
+            assert_eq!(core.status().error.as_deref(), Some("Cannot play “only”: the server sent no playable audio (unsupported format or a broken file)."));
+        }
+
+        #[test]
+        fn controls_work_after_a_failure() {
+            let mut core = core_with(cache());
+            core.handle(Command::PlayPlaylist(vec![broken_local("bad", 1)], 0));
+            assert_eq!(core.state, PlayState::Idle);
+            core.handle(Command::PlayPause);
+            assert_eq!(core.state, PlayState::Idle, "play retries the broken track once and stops again");
+            assert!(core.status().error.is_some());
+
+            // Adding a song to the stopped player starts it, with the sink running.
+            core.handle(Command::Enqueue(vec![good_local("good", 2)]));
+            assert_eq!(core.state, PlayState::Playing, "{:?}", core.error);
+            assert_eq!(core.status().error, None, "a user action clears the old error");
+            core.pump();
+            assert!(!core.collected().is_empty(), "audio flows after the failure");
+
+            // Paused, then Prev onto the broken track: it is skipped forward and audio resumes.
+            core.handle(Command::Pause);
+            core.handle(Command::Prev);
+            assert_eq!(core.state, PlayState::Playing);
+            assert_eq!(core.status().track.map(|t| t.title).as_deref(), Some("good"));
+            assert!(core.status().error.unwrap_or_default().starts_with("Skipped “bad”"));
+            let before = core.collected().len();
+            core.pump();
+            assert!(core.collected().len() > before, "the sink is not left paused");
+
+            // Next at the end of the queue stops cleanly; PlayPause starts again.
+            core.handle(Command::Next);
+            assert_eq!(core.state, PlayState::Idle);
+            core.handle(Command::PlayPause);
+            assert_eq!(core.state, PlayState::Playing);
+            assert_eq!(core.status().position_ms, 0);
+        }
+
+        #[test]
+        fn a_broken_saved_track_resumes_on_the_next_one() {
+            let mut core = core_with(cache());
+            core.handle(Command::Restore(vec![broken_local("bad", 1), good_local("good", 2)], 0, 2_000));
+            assert_eq!(core.state, PlayState::Paused);
+            assert_eq!(core.status().track.map(|t| t.title).as_deref(), Some("good"));
+            assert_eq!(core.status().position_ms, 0, "the saved position belonged to the broken track");
+            core.handle(Command::PlayPause);
+            core.pump();
+            assert!(!core.collected().is_empty());
+        }
+
+        #[test]
+        fn the_probe_does_not_depend_on_the_extension_hint() {
+            // Symphonia 0.5 sniffs the content and ignores the hint, so a wrong container name
+            // from the server cannot break playback.
+            for hint in [Some("flac"), Some("mp3"), Some("m4a"), Some("bin"), None] {
+                let file = std::fs::File::open(fixtures().join("t02.flac")).unwrap();
+                let mut dec = TrackDecoder::open(Box::new(file), hint, 44_100).unwrap_or_else(|e| panic!("hint {hint:?}: {e}"));
+                assert!(!dec.next_block(1024).unwrap().is_empty(), "hint {hint:?} decodes");
+            }
+        }
     }
 }
