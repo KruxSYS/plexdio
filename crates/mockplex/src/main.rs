@@ -1,5 +1,9 @@
 //! `mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic]
-//!           [--manual-approve] [--quiet]`
+//!           [--manual-approve] [--quiet] [--bad-part ID[:html|empty|garbage]]
+//!           [--bad-transcode ID[:html|empty|garbage]] [--sticky-transcode-sessions] [--strict-sessions]`
+//!
+//! The fault flags serve broken audio (status 200, not audio) for one track, to reproduce
+//! playback failures; see `mockplex::Faults`.
 //!
 //! Then start Plexdio with `--plex-tv-url http://HOST:PORT`.
 //!
@@ -22,9 +26,22 @@ fn main() {
             "--no-sonic" => cfg.sonic = false,
             "--manual-approve" => cfg.auto_approve_after = None,
             "--quiet" => cfg.verbose = false,
+            "--bad-part" | "--bad-transcode" => {
+                let v = args.next().expect("--bad-part ID[:html|empty|garbage]");
+                let (id, kind) = v.split_once(':').unwrap_or((&v, "html"));
+                let id: u64 = id.parse().expect("track id");
+                let kind = mockplex::BadBody::parse(kind).expect("html, empty or garbage");
+                if a == "--bad-part" {
+                    cfg.faults.bad_parts.insert(id, kind);
+                } else {
+                    cfg.faults.bad_transcodes.insert(id, kind);
+                }
+            }
+            "--sticky-transcode-sessions" => cfg.faults.sticky_sessions = true,
+            "--strict-sessions" => cfg.faults.strict_sessions = true,
             "--releases" => releases = Some(args.next().expect("--releases DIR").into()),
             "-h" | "--help" => {
-                println!("mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic] [--manual-approve] [--quiet] | --releases DIR [--port N] [--bind ADDR]");
+                println!("mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic] [--manual-approve] [--quiet] [--bad-part ID[:KIND]] [--bad-transcode ID[:KIND]] [--sticky-transcode-sessions] [--strict-sessions] | --releases DIR [--port N] [--bind ADDR]");
                 return;
             }
             other => {

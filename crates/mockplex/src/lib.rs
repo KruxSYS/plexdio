@@ -10,7 +10,7 @@ pub mod releases;
 
 use library::{Album, Artist, Library, Track, AUDIO};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,6 +39,64 @@ pub struct MockConfig {
     pub sonic: bool,
     /// Print each request to stdout.
     pub verbose: bool,
+    /// Broken audio responses to serve (see [`Faults`]).
+    pub faults: Faults,
+}
+
+/// A 200 response that is not audio, as a misbehaving server or transcoder might send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadBody {
+    /// An HTML error page.
+    Html,
+    /// Nothing at all (`Content-Length: 0`).
+    Empty,
+    /// Binary bytes that match no audio format.
+    Garbage,
+}
+
+impl BadBody {
+    /// `html`, `empty` or `garbage`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "html" => Some(Self::Html),
+            "empty" => Some(Self::Empty),
+            "garbage" => Some(Self::Garbage),
+            _ => None,
+        }
+    }
+
+    /// Content type and body.
+    pub fn body(self) -> (&'static str, Vec<u8>) {
+        match self {
+            Self::Html => ("text/html", b"<!DOCTYPE html><html><head><title>500 Internal Server Error</title></head><body><h1>Transcoder error</h1></body></html>".to_vec()),
+            Self::Empty => ("audio/mpeg", Vec::new()),
+            // An arithmetic sequence without 0xFF: no MP3/AAC frame sync and no container magic.
+            Self::Garbage => ("audio/mpeg", (0..4096u32).map(|i| ((i * 131 + 7) % 239) as u8).collect()),
+        }
+    }
+}
+
+/// Failure injection for audio requests, to reproduce playback bugs against real-server quirks.
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// Track ids whose direct part download answers 200 with a bad body.
+    pub bad_parts: HashMap<u64, BadBody>,
+    /// Track ids whose transcode answers 200 with a bad body.
+    pub bad_transcodes: HashMap<u64, BadBody>,
+    /// Once a transcode failed on a session, every later transcode on that session fails the same
+    /// way until the session is stopped (a transcode session stuck on the server).
+    pub sticky_sessions: bool,
+    /// Real Plex behaviour: starting a transcode of the track transcoded last with a different
+    /// session id than it used answers 400 (Shuttle2 #888).
+    pub strict_sessions: bool,
+    /// Sessions currently stuck (with the body they serve).
+    pub poisoned_sessions: HashMap<String, BadBody>,
+    /// Sessions named in stop requests, in order.
+    pub stopped_sessions: Vec<String>,
+    /// Session id of every transcode start, in order (track id, session).
+    pub transcode_starts: Vec<(u64, String)>,
+    /// Sessions seen at least once.
+    pub seen_sessions: HashSet<String>,
 }
 
 impl Default for MockConfig {
@@ -51,6 +109,7 @@ impl Default for MockConfig {
             synthetic_tracks: None,
             sonic: true,
             verbose: false,
+            faults: Faults::default(),
         }
     }
 }
@@ -120,6 +179,8 @@ pub struct State {
     pub players: HashMap<String, MockPlayer>,
     /// Play queues created with `POST /playQueues`.
     pub play_queues: HashMap<u64, Vec<u64>>,
+    /// Failure injection for audio requests.
+    pub faults: Faults,
 }
 
 pub struct MockServer {
@@ -141,7 +202,9 @@ impl MockServer {
             Some(n) => Library::synthetic(n),
             None => Library::fixture(),
         };
+        let faults = config.faults.clone();
         let state = Arc::new(Mutex::new(State {
+            faults,
             config,
             library,
             pins: HashMap::new(),
@@ -196,6 +259,11 @@ impl MockServer {
         let out = f(&mut state.library);
         state.library.reindex();
         out
+    }
+
+    /// Read or change the failure injection.
+    pub fn with_faults<R>(&self, f: impl FnOnce(&mut Faults) -> R) -> R {
+        f(&mut self.state.lock().unwrap().faults)
     }
 
     pub fn set_server_down(&self, down: bool) {
@@ -661,11 +729,43 @@ fn route(state: &Arc<Mutex<State>>, method: &Method, path: &str, q: &HashMap<Str
                 None => status(404),
             }
         }
-        (Method::Get, ["library", "parts", _part, _ver, file]) => match library::audio_by_name(file) {
-            Some(a) => serve_bytes(a.bytes, mime_for(a.container), range),
-            None => status(404),
-        },
+        (Method::Get, ["library", "parts", part, _ver, file]) => {
+            if let Some(bad) = part.parse::<u64>().ok().and_then(|id| st.faults.bad_parts.get(&id).copied()) {
+                let (ctype, body) = bad.body();
+                return bytes_resp(200, ctype, body, vec![]);
+            }
+            match library::audio_by_name(file) {
+                Some(a) => serve_bytes(a.bytes, mime_for(a.container), range),
+                None => status(404),
+            }
+        }
+        (Method::Get, ["video" | "music", ":", "transcode", "universal", "stop"]) => {
+            let session = q.get("session").cloned().unwrap_or_default();
+            st.faults.poisoned_sessions.remove(&session);
+            st.faults.stopped_sessions.push(session);
+            status(200)
+        }
         (Method::Get, ["music", ":", "transcode", "universal", start]) if start.starts_with("start") => {
+            let track = q.get("path").and_then(|p| p.rsplit('/').next()).and_then(|id| id.parse::<u64>().ok()).unwrap_or(0);
+            let session = q.get("session").cloned().unwrap_or_default();
+            let f = &mut st.faults;
+            let previous = f.transcode_starts.last().cloned();
+            f.transcode_starts.push((track, session.clone()));
+            f.seen_sessions.insert(session.clone());
+            if f.strict_sessions && previous.as_ref().is_some_and(|(t, s)| *t == track && *s != session) {
+                return status(400);
+            }
+            if let Some(bad) = f.poisoned_sessions.get(&session).copied() {
+                let (ctype, body) = bad.body();
+                return bytes_resp(200, ctype, body, vec![]);
+            }
+            if let Some(bad) = f.bad_transcodes.get(&track).copied() {
+                if f.sticky_sessions {
+                    f.poisoned_sessions.insert(session, bad);
+                }
+                let (ctype, body) = bad.body();
+                return bytes_resp(200, ctype, body, vec![]);
+            }
             // We can't transcode; hand out a fixed MP3 so the client path is exercised.
             serve_bytes(AUDIO[0].bytes, "audio/mpeg", range)
         }
@@ -962,4 +1062,68 @@ fn item_json(lib: &Library, id: u64, detail: bool) -> Option<Value> {
         return Some(artist_json(lib, a));
     }
     lib.playlists.iter().find(|p| p.id == id).map(|p| playlist_json(lib, p))
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+
+    fn get(server: &MockServer, path_and_query: &str) -> (u16, Vec<u8>) {
+        let (path, q) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
+        let mut query = parse_query(q);
+        query.insert("X-Plex-Token".into(), SERVER_TOKEN.into());
+        let resp = route(&server.state, &Method::Get, path, &query, Some(SERVER_TOKEN), None);
+        let code = resp.status_code().0;
+        let mut body = Vec::new();
+        resp.into_reader().read_to_end(&mut body).unwrap();
+        (code, body)
+    }
+
+    fn start(track: u64, session: &str) -> String {
+        format!("/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F{track}&session={session}")
+    }
+
+    #[test]
+    fn bad_bodies_are_200_and_not_audio() {
+        let server = MockServer::start(MockConfig::default()).unwrap();
+        server.with_faults(|f| {
+            f.bad_parts.insert(10010, BadBody::Html);
+            f.bad_transcodes.insert(10011, BadBody::Empty);
+        });
+        let (code, body) = get(&server, "/library/parts/10010/1/t03.m4a");
+        assert_eq!(code, 200);
+        assert!(body.starts_with(b"<!DOCTYPE html>"));
+        let (code, body) = get(&server, "/library/parts/10012/1/t03.m4a");
+        assert_eq!((code, body.as_slice()), (200, AUDIO[2].bytes), "other tracks are fine");
+        assert_eq!(get(&server, &start(10011, "s1")), (200, Vec::new()));
+        assert_eq!(get(&server, &start(10012, "s1")).1, AUDIO[0].bytes);
+        let garbage = BadBody::Garbage.body().1;
+        assert!(!garbage.contains(&0xff) && garbage.len() == 4096);
+    }
+
+    #[test]
+    fn sticky_sessions_stay_broken_until_stopped() {
+        let server = MockServer::start(MockConfig::default()).unwrap();
+        server.with_faults(|f| {
+            f.bad_transcodes.insert(10011, BadBody::Html);
+            f.sticky_sessions = true;
+        });
+        assert!(get(&server, &start(10011, "shared")).1.starts_with(b"<!DOCTYPE"));
+        assert!(get(&server, &start(10012, "shared")).1.starts_with(b"<!DOCTYPE"), "the stuck session poisons the next track");
+        assert_eq!(get(&server, &start(10012, "other")).1, AUDIO[0].bytes, "another session is fine");
+        assert_eq!(get(&server, "/video/:/transcode/universal/stop?session=shared").0, 200);
+        assert_eq!(get(&server, &start(10012, "shared")).1, AUDIO[0].bytes, "stopping clears it");
+        assert_eq!(server.with_faults(|f| f.stopped_sessions.clone()), ["shared"]);
+    }
+
+    #[test]
+    fn strict_sessions_refuse_a_new_session_for_the_same_track() {
+        let server = MockServer::start(MockConfig::default()).unwrap();
+        server.with_faults(|f| f.strict_sessions = true);
+        assert_eq!(get(&server, &start(10011, "a")).0, 200);
+        assert_eq!(get(&server, &start(10011, "a")).0, 200, "reusing the session works");
+        assert_eq!(get(&server, &start(10011, "b")).0, 400, "a new session for the same track is refused");
+        assert_eq!(get(&server, &start(10012, "c")).0, 200);
+        assert_eq!(get(&server, &start(10011, "b")).0, 200, "another track in between clears it");
+    }
 }
