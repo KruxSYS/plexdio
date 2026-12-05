@@ -642,7 +642,10 @@ cargo run -p mockplex -- --port 32500 --synthetic 100000   # large-library stres
 The endpoint can also be set with `PLEXDIO_PLEX_TV_URL`. The mock auto-approves the PIN after
 a couple of polls and serves a JSON Plex API on both the plex.tv and the PMS paths, including
 `/related` hubs (similar artists) and `/nearest` (sonic radio). Other switches:
-`--manual-approve`, `--no-sonic` (exercise the radio fallback), `--quiet`.
+`--manual-approve`, `--no-sonic` (exercise the radio fallback), `--quiet`, and broken audio for
+playback-failure tests: `--bad-part ID[:html|empty|garbage]`, `--bad-transcode ID[:…]`,
+`--sticky-transcode-sessions`, `--strict-sessions` (see
+[docs/troubleshooting.md](docs/troubleshooting.md)).
 
 `mockplex.exe` is also cross-compiled (`cargo build --release -p mockplex --target
 x86_64-pc-windows-gnu`) so the player can be tested on a Windows machine without a network. On
@@ -797,10 +800,16 @@ Wine has no tray area, no audio device and no Discord, so the tray icon/menu, re
 Rich Presence cannot be checked there. `tools/wine-app.sh stats` measures the app's CPU and
 memory under Wine.
 
+## Troubleshooting
+
+A song that will not play is skipped, and the banner names it. If a song shows "unsupported
+or corrupt audio", [docs/troubleshooting.md](docs/troubleshooting.md) covers what the log
+line means and how to clear the audio cache by hand.
+
 ## Testing
 
 ```sh
-cargo test --workspace                                  # 257 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
+cargo test --workspace                                  # 308 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
 cargo test --workspace --target x86_64-pc-windows-gnu   # same suite under Wine
 cargo test -p plexdio --test touch_layout               # touch mode at 412×915 and 915×412, 48 dp audit
 semgrep scan --config p/default --metrics off crates     # 0 findings

@@ -10,6 +10,25 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **One broken song no longer stops all playback.** A song that fails with "unsupported or
+  corrupt audio … no suitable format reader found" is now skipped. The banner names the
+  skipped song, and playback stops only after five failures in a row. Afterwards Play, Next,
+  Prev and new playlists work normally. See [docs/troubleshooting.md](docs/troubleshooting.md).
+- **Transcoded songs no longer break each other.** Each song gets its own Plex transcode
+  session instead of one shared by all, and a failed transcode is stopped on the server.
+  Before, one stuck transcode could make every later song fail until a restart.
+- **Error pages are no longer cached as songs.** An empty or HTML response from the server is
+  not kept in the audio cache, and a cached file that will not decode is downloaded again.
+  Downloads for offline play are never deleted automatically.
+- **AIFF, WMA, APE, WavPack, DSD and Matroska play** through the server's MP3 transcoder,
+  like Opus; offline downloads of these are saved as MP3. An original file that still will
+  not open is retried once through the transcoder.
+- **Long error messages wrap** inside the window instead of running off its right edge.
+- A refused request (HTTP 4xx) fails a song at once instead of after six retries.
+- A failed probe logs where the bytes came from and their first 16 bytes in hex.
+
 ## [0.2.2] - 2026-12-04
 
 The volume control reaches quiet levels.
