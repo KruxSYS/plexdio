@@ -15,6 +15,15 @@ use symphonia::core::probe::Hint;
 use rubato::Resampler;
 use symphonia::core::units::Time;
 
+/// Can this build decode a file with Plex's `codec` and `container` (lowercase; either may be
+/// empty when unknown)? Everything else (Opus, AIFF, WMA, APE, WavPack, DSD, Matroska, ...)
+/// has to go through the server's MP3 transcoder.
+pub fn decodable(codec: &str, container: &str) -> bool {
+    let codec_ok = matches!(codec, "" | "mp3" | "flac" | "aac" | "alac" | "vorbis" | "pcm" | "wav");
+    let container_ok = matches!(container, "" | "mp3" | "flac" | "mp4" | "m4a" | "m4b" | "aac" | "ogg" | "oga" | "wav");
+    codec_ok && container_ok
+}
+
 #[derive(Debug, Clone)]
 pub struct DecodeError(pub String);
 
@@ -298,5 +307,18 @@ impl TrackDecoder {
     pub fn position_ms(&self) -> u64 {
         let in_rate = self.in_rate.max(1) as u64;
         self.offset_ms + self.frames_in.saturating_mul(1000) / in_rate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_formats_this_build_reads_skip_the_transcoder() {
+        for (codec, container) in [("flac", "flac"), ("aac", "mp4"), ("alac", "mp4"), ("mp3", "mp3"), ("vorbis", "ogg"), ("pcm", "wav"), ("aac", "aac"), ("", "")] {
+            assert!(super::decodable(codec, container), "{codec}/{container} plays directly");
+        }
+        for (codec, container) in [("opus", "ogg"), ("pcm", "aiff"), ("wmav2", "asf"), ("ape", "ape"), ("wavpack", "wv"), ("dsd_lsbf", "dsf"), ("flac", "mka"), ("", "aiff")] {
+            assert!(!super::decodable(codec, container), "{codec}/{container} needs the transcoder");
+        }
     }
 }

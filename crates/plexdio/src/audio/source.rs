@@ -177,6 +177,109 @@ fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Download>>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Value of query parameter `name` in `url`, as written (still percent-encoded).
+fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
+    let query = url.split_once('?')?.1;
+    query.split('&').find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// The transcode session of a `/transcode/universal/start` URL.
+pub fn transcode_session(url: &str) -> Option<&str> {
+    if !url.contains("/transcode/universal/start") {
+        return None;
+    }
+    query_param(url, "session").filter(|s| !s.is_empty())
+}
+
+/// The URL that ends the transcode session of `start_url` on the server, with the same client
+/// identifier and token. Plex stops music transcodes through the video path too.
+pub fn transcode_stop_url(start_url: &str) -> Option<String> {
+    let session = transcode_session(start_url)?;
+    let i = start_url.find("/:/transcode/universal/start")?;
+    let base = &start_url[..start_url[..i].rfind('/')?];
+    let mut url = format!("{base}/video/:/transcode/universal/stop?session={session}");
+    for name in ["X-Plex-Client-Identifier", "X-Plex-Token"] {
+        if let Some(v) = query_param(start_url, name) {
+            url.push_str(&format!("&{name}={v}"));
+        }
+    }
+    Some(url)
+}
+
+/// Transcode sessions with downloads running, and sessions being stopped. A stop must never
+/// reach the server after a new transcode on the same session started (the same song is
+/// reopened with its session after a failure), so starts wait for a stop in progress and a
+/// session still in use by another download is not stopped.
+#[derive(Default)]
+struct Sessions {
+    live: HashMap<String, usize>,
+    stopping: HashSet<String>,
+}
+
+fn sessions() -> &'static (Mutex<Sessions>, Condvar) {
+    static SESSIONS: OnceLock<(Mutex<Sessions>, Condvar)> = OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+
+/// Longest a new transcode waits for the stop of its session to finish.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// A download on `session` is about to request the transcode.
+fn session_begin(session: &str) {
+    let (lock, cv) = sessions();
+    let Ok(mut st) = lock.lock() else { return };
+    let deadline = std::time::Instant::now() + STOP_WAIT;
+    while st.stopping.contains(session) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        st = match cv.wait_timeout(st, left) {
+            Ok((g, _)) => g,
+            Err(_) => return,
+        };
+    }
+    *st.live.entry(session.to_string()).or_default() += 1;
+}
+
+/// A download on `session` ended. When it failed and nothing else uses the session, `stop` runs
+/// (blocking new starts on the session meanwhile). Returns whether it ran.
+fn session_end(session: &str, failed: bool, stop: impl FnOnce()) -> bool {
+    let (lock, cv) = sessions();
+    {
+        let Ok(mut st) = lock.lock() else { return false };
+        let left = st.live.get_mut(session).map(|n| {
+            *n = n.saturating_sub(1);
+            *n
+        });
+        if left == Some(0) {
+            st.live.remove(session);
+        }
+        if !failed || left.unwrap_or(0) > 0 {
+            if failed {
+                log::debug!("transcode session {session} is in use again; not stopping it");
+            }
+            return false;
+        }
+        st.stopping.insert(session.to_string());
+    }
+    stop();
+    if let Ok(mut st) = lock.lock() {
+        st.stopping.remove(session);
+    }
+    cv.notify_all();
+    true
+}
+
+/// Best-effort stop of the transcode behind `start_url` (errors are only logged, redacted).
+fn stop_transcode(http: &Http, start_url: &str) {
+    let Some(url) = transcode_stop_url(start_url) else { return };
+    log::info!("stopping transcode session {}", transcode_session(start_url).unwrap_or("?"));
+    if let Err(e) = http.send(crate::plex::http::Method::Get, &url, None, &[]) {
+        log::debug!("transcode stop failed: {e}");
+    }
+}
+
 /// True unless another download took over `path` (a reopen after this one was cancelled or
 /// invalidated); only the owner may mark the file done or delete it. Takes the registry lock,
 /// so call it before locking a download's state (the order `open_streaming` uses).
@@ -677,8 +780,14 @@ impl AudioCache {
         std::thread::Builder::new()
             .name("audio-download".into())
             .spawn(move || {
+                let session = transcode_session(&url).map(str::to_string);
+                if let Some(s) = &session {
+                    session_begin(s);
+                }
                 let result = download(&http, &url, &thread_dl);
                 let mut completed = false;
+                // Cancelled, errored or not audio: the server's transcode may be stuck.
+                let mut failed = result.is_err();
                 if let Err(e) = &result {
                     if !thread_dl.cancel.load(Ordering::Relaxed) {
                         log::warn!("audio download failed: {e}");
@@ -701,6 +810,7 @@ impl AudioCache {
                                 // of caching it as the song.
                                 log::warn!("audio download {} is not audio ({} bytes): {why}", thread_path.display(), st.available);
                                 st.error = Some(why.to_string());
+                                failed = true;
                             } else {
                                 log::debug!("audio download done {} ({} bytes)", thread_path.display(), st.available);
                                 if !marker.as_os_str().is_empty() && owner {
@@ -725,6 +835,10 @@ impl AudioCache {
                 }
                 drop(reg);
                 thread_dl.wake.notify_all();
+                if let Some(s) = &session {
+                    let failed = failed || thread_dl.invalid.load(Ordering::Relaxed);
+                    session_end(s, failed, || stop_transcode(&http, &url));
+                }
                 if completed {
                     cache.mark_cached(&thread_path, true);
                     cache.enforce_limit();
@@ -1031,6 +1145,51 @@ mod tests {
         assert_eq!(seen.len, 64);
         assert_eq!(seen.hex_head(), "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f");
         assert!(seen.read_error.is_none());
+    }
+
+    #[test]
+    fn stop_urls_come_from_the_start_url() {
+        let start = "https://h.plex.direct:32400/music/:/transcode/universal/start.mp3?path=%2Flibrary%2Fmetadata%2F7&session=plexdio-c1-7&X-Plex-Client-Identifier=c1&X-Plex-Token=t%2Bk";
+        assert_eq!(transcode_session(start), Some("plexdio-c1-7"));
+        assert_eq!(
+            transcode_stop_url(start).as_deref(),
+            Some("https://h.plex.direct:32400/video/:/transcode/universal/stop?session=plexdio-c1-7&X-Plex-Client-Identifier=c1&X-Plex-Token=t%2Bk")
+        );
+        assert_eq!(transcode_session("http://h/library/parts/1/2/a.flac?X-Plex-Token=t"), None);
+        assert_eq!(transcode_stop_url("http://h/library/parts/1/2/a.flac?session=x"), None);
+    }
+
+    #[test]
+    fn a_stop_never_cuts_off_a_transcode_that_reuses_the_session() {
+        // Two downloads on one session (a reopen of the same song): the first one failing must
+        // not stop the session the second still streams from.
+        session_begin("race-a");
+        session_begin("race-a");
+        assert!(!session_end("race-a", true, || panic!("stopped a live session")));
+        let mut stopped = false;
+        assert!(session_end("race-a", true, || stopped = true));
+        assert!(stopped, "the last failed download stops it");
+        assert!(!session_end("race-b", false, || panic!("a finished download is not stopped")));
+
+        // A start on a session being stopped waits until the stop went out.
+        session_begin("race-c");
+        let done = Arc::new(AtomicBool::new(false));
+        let stopper = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                session_end("race-c", true, || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    done.store(true, Ordering::SeqCst);
+                })
+            })
+        };
+        while !sessions().0.lock().unwrap().stopping.contains("race-c") {
+            std::thread::yield_now();
+        }
+        session_begin("race-c");
+        assert!(done.load(Ordering::SeqCst), "the new transcode started only after the stop");
+        assert!(stopper.join().unwrap());
+        assert!(!session_end("race-c", false, || {}));
     }
 
     #[test]

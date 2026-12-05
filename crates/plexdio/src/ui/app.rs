@@ -1894,8 +1894,9 @@ impl PlexdioApp {
         self.engine.as_ref().expect("engine just created")
     }
 
-    /// Stream descriptions for `ids`. Opus is not decodable locally and a bitrate cap asks the
-    /// server to transcode, so both go through the universal transcoder.
+    /// Stream descriptions for `ids`. Formats this build cannot decode (Opus, AIFF, WMA, ...) and
+    /// a bitrate cap go through the universal transcoder; an original file or a download falls
+    /// back to it when it will not open.
     fn track_specs(&self, ids: &[crate::library_model::Id]) -> Vec<TrackSpec> {
         let Some(lib) = self.library.as_ref() else {
             return Vec::new();
@@ -1911,15 +1912,18 @@ impl PlexdioApp {
             let Some(t) = lib.track(*id) else { continue };
             let codec = t.codec.as_deref().unwrap_or("").to_ascii_lowercase();
             let container = t.container.as_deref().unwrap_or("").to_ascii_lowercase();
-            let source = if let Some(path) = self.offline_dl.path(t.id).filter(|p| p.is_file()) {
-                SourceSpec::Local(path)
-            } else if let (Some(pms), true) = (pms, cap.is_some() || codec == "opus") {
-                let kbps = cap.unwrap_or(320);
-                let url = pms.transcode_url(&t.id.to_string(), kbps, &format!("plexdio-{}", self.config.client_id), &self.config.client_id);
-                SourceSpec::Http { url, key: format!("{}_t{kbps}.mp3", t.id) }
+            // One transcode session per song (see `PmsClient::transcode_url`).
+            let transcode = |pms: &PmsClient, kbps: u32| SourceSpec::Http {
+                url: pms.transcode_url(&t.id.to_string(), kbps, &format!("plexdio-{}", self.config.client_id), &self.config.client_id),
+                key: format!("{}_t{kbps}.mp3", t.id),
+            };
+            let (source, fallback) = if let Some(path) = self.offline_dl.path(t.id).filter(|p| p.is_file()) {
+                (SourceSpec::Local(path), pms.map(|p| transcode(p, cap.unwrap_or(320))))
+            } else if let (Some(pms), true) = (pms, cap.is_some() || !crate::audio::decode::decodable(&codec, &container)) {
+                (transcode(pms, cap.unwrap_or(320)), None)
             } else if let (Some(part), Some(pms)) = (t.part_key.as_deref(), pms) {
                 let ext = if container.is_empty() { codec_extension(&codec) } else { container.as_str() };
-                SourceSpec::Http { url: pms.part_url(part), key: format!("{}.{ext}", t.id) }
+                (SourceSpec::Http { url: pms.part_url(part), key: format!("{}.{ext}", t.id) }, Some(transcode(pms, 320)))
             } else {
                 log::debug!("track {} has no part key; skipped", t.id);
                 continue;
@@ -1935,6 +1939,7 @@ impl PlexdioApp {
                 // Smart shuffle favours well-rated and often-played tracks.
                 weight: 1.0 + t.user_rating * 0.15 + (t.view_count as f32).ln_1p() * 0.6,
                 source,
+                fallback,
             });
         }
         out
@@ -4292,22 +4297,30 @@ fn lyrics_from(body: &str, provider: Option<String>) -> LyricsState {
     LyricsState::Ready(l)
 }
 
-/// File extension a download of `t` gets: the original container, except Opus, which only
-/// plays through the server's MP3 transcoder.
-fn download_ext(t: &crate::library_model::Track) -> String {
+/// A download of `t` is the server's MP3 transcode: formats this build cannot decode (Opus,
+/// AIFF, WMA, ...) would never play from the file.
+fn download_transcodes(t: &crate::library_model::Track) -> bool {
     let codec = t.codec.as_deref().unwrap_or("").to_ascii_lowercase();
-    if codec == "opus" {
+    let container = t.container.as_deref().unwrap_or("").to_ascii_lowercase();
+    !crate::audio::decode::decodable(&codec, &container)
+}
+
+/// File extension a download of `t` gets: the original container, or mp3 when transcoded.
+fn download_ext(t: &crate::library_model::Track) -> String {
+    if download_transcodes(t) {
         return "mp3".into();
     }
+    let codec = t.codec.as_deref().unwrap_or("").to_ascii_lowercase();
     let container = t.container.as_deref().unwrap_or("").to_ascii_lowercase();
     if container.is_empty() { codec_extension(&codec).to_string() } else { container }
 }
 
-/// Download job for a song (original file; Opus as 320 kbps MP3).
+/// Download job for a song (original file; undecodable formats as 320 kbps MP3). Downloads
+/// have their own transcode session per song so they never replace a playing transcode.
 fn download_job(lib: &LibraryModel, pms: &PmsClient, id: Id, client_id: &str) -> Option<crate::cache::offline::Job> {
     let t = lib.track(id)?;
     let ext = download_ext(t);
-    let url = if t.codec.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("opus")) {
+    let url = if download_transcodes(t) {
         pms.transcode_url(&id.to_string(), 320, &format!("plexdio-dl-{client_id}"), client_id)
     } else {
         pms.part_url(t.part_key.as_deref()?)

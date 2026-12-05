@@ -302,7 +302,15 @@ impl PmsClient {
     }
 
     /// Server-side transcode to MP3 (used for codecs we can't decode and for bitrate caps).
-    pub fn transcode_url(&self, rating_key: &str, max_kbps: u32, session: &str, client_id: &str) -> String {
+    ///
+    /// The transcode session is `{session_prefix}-{rating_key}`: one per song. Distinct songs
+    /// must not share a session (starting one replaces the transcode running on it, so the
+    /// prefetch of the next song would cut off the playing one, and a session stuck after a
+    /// failed transcode would fail every later song). The same song must keep its session:
+    /// Plex answers 400 to a new session for the track it is transcoding (Shuttle2 #888).
+    pub fn transcode_url(&self, rating_key: &str, max_kbps: u32, session_prefix: &str, client_id: &str) -> String {
+        let session = format!("{session_prefix}-{rating_key}");
+        let session = session.as_str();
         let path = urlencoding::encode(&format!("/library/metadata/{rating_key}")).into_owned();
         format!(
             "{}/music/:/transcode/universal/start.mp3?path={path}&mediaIndex=0&partIndex=0&protocol=http\

@@ -44,6 +44,9 @@ pub struct TrackSpec {
     /// Relative likelihood of being picked by smart shuffle (rating and play count).
     pub weight: f32,
     pub source: SourceSpec,
+    /// Tried once when `source` will not open: the server's MP3 transcode of the song (for an
+    /// original file or download this build cannot read).
+    pub fallback: Option<SourceSpec>,
 }
 
 impl TrackSpec {
@@ -240,6 +243,8 @@ struct Active {
     /// Frames already mixed from this track during a crossfade.
     fade_pos: u64,
     fade_len: u64,
+    /// Playing from `fallback` because the original source would not open.
+    fell_back: bool,
 }
 
 impl Active {
@@ -293,6 +298,22 @@ fn open_decoder(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32) ->
 }
 
 fn open_active(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32, normalization: bool, crossfade_ms: u32) -> Result<Active, String> {
+    let e = match open_source(cache, http, spec, rate) {
+        Ok(decoder) => return Ok(make_active(spec.clone(), decoder, rate, normalization, crossfade_ms, false)),
+        Err(e) => e,
+    };
+    let Some(fallback) = spec.fallback.clone() else { return Err(e) };
+    log::warn!("“{}” would not open ({e}); trying the server's MP3 transcoder", spec.title);
+    let alt = TrackSpec { source: fallback, fallback: None, ..spec.clone() };
+    match open_source(cache, http, &alt, rate) {
+        Ok(decoder) => Ok(make_active(alt, decoder, rate, normalization, crossfade_ms, true)),
+        Err(e2) => Err(format!("{e}; the transcoded stream failed too: {e2}")),
+    }
+}
+
+/// Open one source of a track; a broken cache entry is dropped (and a broken cache hit is
+/// downloaded again once).
+fn open_source(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32) -> Result<TrackDecoder, String> {
     let decoder = match open_decoder(cache, http, spec, rate) {
         Ok(d) => d,
         Err((origin, e)) => {
@@ -309,6 +330,10 @@ fn open_active(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32, nor
         }
     };
     log::debug!("opened {} ({}) at {} Hz", spec.title, spec.ext_hint().unwrap_or("?"), rate);
+    Ok(decoder)
+}
+
+fn make_active(spec: TrackSpec, decoder: TrackDecoder, rate: u32, normalization: bool, crossfade_ms: u32, fell_back: bool) -> Active {
     let total_frames = decoder.total_frames();
     let fade_len = if crossfade_ms == 0 || total_frames.is_none() {
         0
@@ -316,7 +341,7 @@ fn open_active(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32, nor
         (crossfade_ms as u64 * rate as u64) / 1000
     };
     let gain = track_gain(spec.gain_db, spec.album_gain_db, normalization);
-    Ok(Active { spec: spec.clone(), decoder, gain, frames_left: total_frames, total_frames, fade_pos: 0, fade_len })
+    Active { spec, decoder, gain, frames_left: total_frames, total_frames, fade_pos: 0, fade_len, fell_back }
 }
 
 pub struct PlayerCore {
@@ -794,6 +819,7 @@ impl PlayerCore {
             match open_active(&self.cache, &self.http, &spec, self.rate, self.normalization, self.crossfade_ms) {
                 Ok(active) => {
                     log::info!("playing {} — {} ({})", active.spec.title, active.spec.artist, source_kind(&active.spec.source));
+                    self.remember_fallback(slot, &active);
                     self.current = Some(active);
                     self.frames_played = 0;
                     self.state = PlayState::Playing;
@@ -806,6 +832,15 @@ impl PlayerCore {
                     None => return,
                 },
             }
+        }
+    }
+
+    /// A track that only played through its fallback keeps using it (no second failed attempt
+    /// at the original when it comes round again).
+    fn remember_fallback(&mut self, slot: usize, active: &Active) {
+        if let Some(q) = self.queue.get_mut(slot).filter(|q| active.fell_back && q.id == active.spec.id) {
+            q.source = active.spec.source.clone();
+            q.fallback = None;
         }
     }
 
@@ -866,6 +901,9 @@ impl PlayerCore {
         let Some((next_pos, rx)) = self.prefetch.take() else { return };
         match rx.try_recv() {
             Ok(Ok(active)) => {
+                if let Some(slot) = self.order.get(next_pos).copied() {
+                    self.remember_fallback(slot, &active);
+                }
                 if Some(next_pos) == self.auto_next_pos() && self.next.is_none() {
                     log::debug!("prefetch ready #{} {}", next_pos, active.spec.title);
                     self.next = Some(active);
@@ -1502,6 +1540,7 @@ mod tests {
             album_gain_db: None,
             weight: 1.0,
             source: SourceSpec::Local(fixtures().join(file)),
+            fallback: None,
         }
     }
 
@@ -1854,7 +1893,6 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "pending: fixed in M4"]
         fn after_an_all_bad_queue_a_new_playlist_plays() {
             // The transcoder gets stuck after a failure (sticky sessions): a shared session would
             // poison every later song.
@@ -1897,7 +1935,6 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "pending: fixed in M4"]
         fn transcode_sessions_are_per_track_and_failed_ones_are_stopped() {
             let mock = MockServer::start(MockConfig::default()).unwrap();
             mock.with_faults(|f| f.bad_transcodes.insert(20031, BadBody::Html));
@@ -1920,7 +1957,6 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "pending: fixed in M4"]
         fn a_stuck_transcode_session_does_not_poison_the_next_track() {
             let mock = MockServer::start(MockConfig::default()).unwrap();
             mock.with_faults(|f| {
@@ -1933,6 +1969,57 @@ mod tests {
             core.handle(Command::PlayPlaylist(vec![transcode(&pms, "stuck", 20041), transcode(&pms, "fine", 20042)], 0));
             assert_eq!(run(&mut core), ["fine"]);
             let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn an_unreadable_original_falls_back_to_the_transcoder() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| f.bad_parts.insert(20051, BadBody::Garbage));
+            let pms = pms(&mock);
+            let (cache, dir) = temp_cache("fallback");
+            let mut core = core_with(cache);
+            let mut song = part(&mock, "odd format", 20051, "t02.flac");
+            song.fallback = Some(transcode(&pms, "odd format", 20051).source);
+            core.handle(Command::PlayPlaylist(vec![song], 0));
+            assert_eq!(core.state, PlayState::Playing, "{:?}", core.error);
+            assert_eq!(core.status().stream.and_then(|s| s.transcode_kbps), Some(320), "Track info shows the transcode");
+            assert_eq!(core.status().error, None, "nothing was skipped");
+            assert_eq!(run(&mut core), ["odd format"]);
+            // Played again, it goes straight to the transcoder.
+            core.handle(Command::PlayPause);
+            assert_eq!(core.state, PlayState::Playing);
+            assert_eq!(mock.requests_to("/library/parts/20051/1/t02.flac").len(), 1, "the broken original is not fetched again");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn the_prefetch_never_shares_the_playing_transcode_session() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            let pms = pms(&mock);
+            let (cache, dir) = temp_cache("prefetch");
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![transcode(&pms, "a", 20061), transcode(&pms, "b", 20062)], 0));
+            assert_eq!(run(&mut core), ["a", "b"]);
+            let starts = mock.with_faults(|f| f.transcode_starts.clone());
+            let of = |t: u64| starts.iter().filter(|(id, _)| *id == t).map(|(_, s)| s.clone()).collect::<Vec<_>>();
+            assert!(!of(20061).is_empty() && !of(20062).is_empty());
+            assert!(of(20061).iter().all(|s| !of(20062).contains(s)), "{starts:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn replaying_a_song_reuses_its_transcode_session() {
+            // Plex refuses a new session for the song it transcoded last (400); a fresh id per
+            // open would break replays, repeat-one and retries.
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_faults(|f| f.strict_sessions = true);
+            let pms = pms(&mock);
+            let mut core = core_with(cache()); // cache off: every play hits the server
+            for _ in 0..2 {
+                core.handle(Command::PlayPlaylist(vec![transcode(&pms, "again", 20071)], 0));
+                assert_eq!(run(&mut core), ["again"], "{:?}", core.error);
+            }
+            assert_eq!(mock.with_faults(|f| f.transcode_starts.len()), 2);
         }
 
         /// A local file that is not audio (an offline download is never deleted, so these are
