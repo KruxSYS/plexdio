@@ -50,6 +50,9 @@ pub struct Config {
     pub crossfade_secs: f32,
     pub normalization: bool,
     pub autoplay: bool,
+    /// Silent play: send nothing about playback to the Plex server (no timeline, so no Now
+    /// Playing on the server, and no scrobbles, so no play history or play counts there).
+    pub silent_play: bool,
     pub quality: StreamQuality,
     pub image_cache_mb: u64,
     pub audio_cache_enabled: bool,
@@ -109,6 +112,7 @@ impl Default for Config {
             crossfade_secs: 0.0,
             normalization: true,
             autoplay: true,
+            silent_play: false,
             quality: StreamQuality::Original,
             image_cache_mb: 200,
             audio_cache_enabled: true,

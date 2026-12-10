@@ -403,6 +403,10 @@ pub struct PlexdioApp {
     mini: bool,
     /// Window geometry/behaviour changes still to be sent for the mini-player toggle.
     mini_geometry: bool,
+    /// The main window is maximised (as of this frame).
+    window_maximized: bool,
+    /// The main window was maximised when the mini-player opened: maximise it again on return.
+    mini_was_maximized: bool,
     /// Tray icon and media keys (Windows).
     tray: Option<TrayHandle>,
     /// Windows media overlay (SMTC); absent when the OS does not offer it.
@@ -547,6 +551,8 @@ impl PlexdioApp {
             wake_poll: None,
             mini: false,
             mini_geometry: false,
+            window_maximized: false,
+            mini_was_maximized: false,
             tray: None,
             smtc: None,
             discord: None,
@@ -2011,7 +2017,8 @@ impl PlexdioApp {
             (state, track, duration, st.position_ms, st.state == PlayState::Playing)
         };
         let actions = self.report.observe(track, state, position, duration);
-        if !actions.is_empty() {
+        // Silent play: the server hears nothing (plays are still counted locally, below).
+        if !actions.is_empty() && !self.config.silent_play {
             if self.pms.is_none() || self.offline {
                 // Offline: keep plays to report later (timeline updates are not worth keeping).
                 let ids: Vec<i64> = actions.iter().filter_map(|a| if let crate::player::report::Action::Scrobble(id) = a { Some(*id) } else { None }).collect();
@@ -3822,6 +3829,40 @@ impl PlexdioApp {
                 *changed = true;
             }
         });
+        setting_row(
+            ui,
+            "Silent play",
+            Some("Don't report what you play to Plex: no play history, play counts or Now Playing on the server"),
+            |ui| {
+                let mut silent = self.config.silent_play;
+                if theme::toggle(ui, &mut silent).changed() {
+                    self.config.silent_play = silent;
+                    if silent {
+                        self.end_server_session();
+                    }
+                    *changed = true;
+                }
+            },
+        );
+    }
+
+    /// Tell the server the current track stopped, so its Now Playing entry goes away at once
+    /// when silent play is switched on mid-track (instead of lingering until it times out).
+    fn end_server_session(&mut self) {
+        let Some(t) = &self.playback.track else { return };
+        if self.playback.state == PlayState::Idle || self.pms.is_none() || self.offline {
+            return;
+        }
+        let stop = crate::player::report::Action::Timeline {
+            id: t.id,
+            state: ServerPlayState::Stopped,
+            time_ms: self.playback.position_ms,
+            duration_ms: self.playback.duration_ms.max(t.duration_ms),
+        };
+        self.ensure_reporter();
+        if let Some(r) = &self.reporter {
+            r.apply(&[stop]);
+        }
     }
 
     /// Equaliser: on/off, presets, and the curve editor. Slider drags update the engine live and
@@ -4521,11 +4562,14 @@ impl UiApp for PlexdioApp {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         if !self.mini {
-            if let Some(rect) = ui.ctx().input(|i| i.viewport().inner_rect) {
+            let (maximized, fullscreen) = ui.ctx().input(|i| (i.viewport().maximized == Some(true), i.viewport().fullscreen == Some(true)));
+            self.window_maximized = maximized;
+            if let Some(rect) = ui.ctx().input(|i| i.viewport().inner_rect).filter(|_| !maximized && !fullscreen) {
                 // Ui points times the zoom are window pixels (what the window size is set in).
                 let z = ui.ctx().zoom_factor();
                 let (w, h) = (rect.width() * z, rect.height() * z);
-                // Ignore transient sizes while the mini-player geometry is being applied.
+                // Ignore transient sizes while the mini-player geometry is being applied, and the
+                // maximised / full-screen size (restoring to it would cover the screen).
                 if w >= 760.0 && h >= 480.0 {
                     self.last_window_size = Some([w, h]);
                 }
@@ -4738,6 +4782,13 @@ impl UiApp for PlexdioApp {
         }
         if std::mem::take(&mut self.mini_geometry) {
             if self.mini {
+                // A maximised window ignores size requests (Windows resized it, then restored it to
+                // its pre-maximise size: a huge mini-player). Restore it first, and re-maximise
+                // when the mini-player closes.
+                self.mini_was_maximized = self.window_maximized;
+                if self.window_maximized {
+                    cmds.push(WindowCmd::Maximized(false));
+                }
                 // The main window's minimum size would otherwise stretch the mini-player.
                 cmds.push(WindowCmd::MinSize(MINI_SIZE[0], MINI_SIZE[1]));
                 cmds.push(WindowCmd::Resizable(false));
@@ -4749,6 +4800,9 @@ impl UiApp for PlexdioApp {
                 cmds.push(WindowCmd::Resizable(true));
                 cmds.push(WindowCmd::MinSize(min_w(self.config.zoom), min_h(self.config.zoom)));
                 cmds.push(WindowCmd::Size(w as u32, h as u32));
+                if std::mem::take(&mut self.mini_was_maximized) {
+                    cmds.push(WindowCmd::Maximized(true));
+                }
                 self.min_size_zoom = self.config.zoom;
             }
         } else if !self.mini && !self.is_touch() && (self.min_size_zoom - self.config.zoom).abs() > 0.001 {

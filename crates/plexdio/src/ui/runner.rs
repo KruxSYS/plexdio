@@ -35,6 +35,8 @@ pub enum WindowCmd {
     Show,
     /// Borderless full screen on the window's monitor, or back to a normal window.
     Fullscreen(bool),
+    /// Maximise the window, or restore it to its normal size.
+    Maximized(bool),
 }
 
 /// A picture the app wants shown in a rectangle of the window without going through egui's
@@ -226,6 +228,9 @@ struct Runner<A: UiApp> {
     /// Consecutive GL frames that failed; at `GL_FAILURES_BEFORE_CPU` the CPU path takes over.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     gl_failures: u32,
+    /// Horizontal bands the CPU rasteriser splits a frame into, drawn in parallel (1: the
+    /// renderer's own cached single-threaded path).
+    bands: usize,
     /// When the window was last checked to still be on a monitor.
     last_screen_check: Instant,
     /// The window's current logical minimum client size (main window or mini-player).
@@ -347,6 +352,11 @@ pub fn run<A: UiApp + 'static>(
         gfx: None,
         next_repaint,
         needs_paint: true,
+        bands: {
+            let n = render_bands();
+            log::info!("CPU renderer: {n} band(s)");
+            n
+        },
         exiting: false,
         profile: profile.then(Profile::default),
         resume_at: None,
@@ -486,6 +496,60 @@ const PROFILE_EVERY: Duration = if cfg!(target_os = "android") { Duration::from_
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// How many bands the CPU rasteriser draws in parallel on this machine.
+///
+/// Desktop only: one core rasterising every pixel of a maximised window made scrolling long
+/// lists stutter. `PLEXDIO_RENDER_BANDS=1` goes back to the renderer's cached single-threaded
+/// path (for comparison or trouble). Android draws with OpenGL ES, and its CPU fallback keeps
+/// the direct single-threaded path measured in docs/android-perf.md.
+fn render_bands() -> usize {
+    if cfg!(target_os = "android") {
+        return 1;
+    }
+    if let Some(n) = std::env::var("PLEXDIO_RENDER_BANDS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        return n.clamp(1, 64);
+    }
+    // More bands than threads evens out bands with more to draw; a band also has a minimum
+    // height (in `render_banded`), so small windows use fewer.
+    let threads = rayon::current_num_threads().clamp(1, 16);
+    if threads <= 1 {
+        1
+    } else {
+        threads * 2
+    }
+}
+
+/// Fewest rows in a band: below this the per-band cost of walking every mesh outweighs the gain.
+const MIN_BAND_ROWS: usize = 48;
+
+/// Draw the frame in horizontal bands on rayon's pool, clearing each band to `clear` first.
+#[allow(clippy::too_many_arguments)]
+fn render_banded(
+    renderer: &mut EguiSoftwareRender,
+    bytes: &mut [[u8; 4]],
+    w: usize,
+    h: usize,
+    bands: usize,
+    clear: Option<u32>,
+    primitives: &[egui::ClippedPrimitive],
+    textures: &egui::TexturesDelta,
+    ppp: f32,
+) {
+    use rayon::prelude::*;
+    let frame = renderer.begin_banded(primitives, textures, ppp);
+    let rows = h.div_ceil(bands).max(MIN_BAND_ROWS).min(h);
+    let shared: &EguiSoftwareRender = renderer;
+    let clear_px = clear.map(u32::to_ne_bytes);
+    bytes[..w * h].par_chunks_mut(rows * w).enumerate().for_each(|(i, chunk)| {
+        if let Some(px) = clear_px {
+            chunk.fill(px);
+        }
+        let mut band = BufferMutRef::band(chunk, w, chunk.len() / w, i * rows);
+        shared.render_band(&frame, &mut band);
+    });
+    renderer.end_banded(textures);
 }
 
 impl<A: UiApp> Runner<A> {
@@ -656,6 +720,7 @@ impl<A: UiApp> Runner<A> {
                 WindowCmd::Hide => {
                     gfx.window.set_visible(false);
                 }
+                WindowCmd::Maximized(on) => gfx.window.set_maximized(on),
                 WindowCmd::Fullscreen(on) => {
                     gfx.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
                 }
@@ -713,9 +778,13 @@ impl<A: UiApp> Runner<A> {
                 let mut drawn = false;
                 let pending = &self.pending_textures;
                 let (bw, bh) = (w.get() as usize, h.get() as usize);
+                let bands = self.bands;
                 let shown = surface.frame(|buffer| {
                     let t_fill = Instant::now();
-                    buffer.fill(bg_px);
+                    // Banded drawing clears each band on its own thread (unless video goes under it).
+                    if bands <= 1 || video.is_some() {
+                        buffer.fill(bg_px);
+                    }
                     fill_ms = ms(t_fill);
                     // The app's video goes in first; egui's layer is blended over it (only its occupied tiles).
                     let t_video = Instant::now();
@@ -730,8 +799,13 @@ impl<A: UiApp> Runner<A> {
                     // SAFETY: [u32] and [[u8; 4]] have the same size and alignment requirements are relaxed.
                     let bytes: &mut [[u8; 4]] =
                         unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<[u8; 4]>(), buffer.len()) };
-                    let mut target = BufferMutRef::new(bytes, bw, bh);
-                    renderer.render(&mut target, &primitives, pending, ppp);
+                    if bands > 1 {
+                        let clear = video.is_none();
+                        render_banded(renderer, bytes, bw, bh, bands, clear.then_some(bg_px), &primitives, pending, ppp);
+                    } else {
+                        let mut target = BufferMutRef::new(bytes, bw, bh);
+                        renderer.render(&mut target, &primitives, pending, ppp);
+                    }
                     render_ms = ms(t_render);
                     drawn = true;
                 });

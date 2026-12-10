@@ -2,6 +2,8 @@
 resolver = "2"
 members = ["crates/plexdio", "crates/mockplex", "crates/plexdio-android"]
 default-members = ["crates/plexdio", "crates/mockplex"]
+# Vendored dependencies with local patches (see vendor/README.md); not workspace members.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.2.3"
@@ -12,6 +14,10 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+
+# The CPU rasteriser with band rendering (parallel rows), see vendor/README.md.
+[patch.crates-io]
+hdrshot-egui-backend = { path = "vendor/hdrshot-egui-backend" }
 
 [profile.release]
 opt-level = "z"

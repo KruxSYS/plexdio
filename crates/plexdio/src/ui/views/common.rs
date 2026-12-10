@@ -1055,6 +1055,11 @@ pub fn card_grid_inline<'a>(
 }
 
 /// Horizontal strip of cards (Home rows), not virtualised (short).
+///
+/// On a touch screen a row would take every drag that starts on it, so a page made of rows
+/// (Home) could only be scrolled up and down from the gaps between them. Here the page gets
+/// the drag first, and the row takes it over only once the finger clearly moves sideways
+/// ([`swipe_axis`]).
 pub fn card_row<'a>(
     ui: &mut egui::Ui,
     art: &mut ArtCache,
@@ -1064,7 +1069,13 @@ pub fn card_row<'a>(
     item: impl Fn(usize) -> CardItem<'a>,
     mut on_click: impl FnMut(usize, &egui::Response),
 ) {
-    egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]).show(ui, |ui| {
+    let touch_drag = ui.input(|i| i.has_touch_screen());
+    let row_drag_id = ui.make_persistent_id(salt).with("area");
+    let mut area = egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]);
+    if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) {
+        area = area.scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
+    }
+    let out = area.show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             // Touch: narrower cards, so the next one peeks in and invites a swipe.
@@ -1075,6 +1086,48 @@ pub fn card_row<'a>(
             }
         });
     });
+    debug_assert_eq!(out.id.with("area"), row_drag_id);
+    if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) && swipe_axis(ui.ctx(), out.inner_rect) == Some(SwipeAxis::Sideways) {
+        // From the next frame the row's own drag-to-scroll (with its fling) has the finger.
+        ui.ctx().set_dragged_id(row_drag_id);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Which way a touch drag goes, decided once per gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipeAxis {
+    Sideways,
+    UpDown,
+}
+
+/// Movement before a touch drag's direction is decided, in points.
+const SWIPE_SLOP: f32 = 10.0;
+
+/// The direction of the touch drag in progress if it started inside `rect`: `None` while the
+/// finger is up or has not moved [`SWIPE_SLOP`] yet. Once decided it stays decided until the
+/// finger lifts, so a scroll that drifts sideways does not jump to a row halfway through.
+pub fn swipe_axis(ctx: &egui::Context, rect: egui::Rect) -> Option<SwipeAxis> {
+    let (down, origin, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos()));
+    let key = egui::Id::unique("plexdio-swipe-axis");
+    let (Some(origin), Some(pos), true) = (origin, pos, down) else {
+        ctx.data_mut(|d| d.remove::<(egui::Pos2, SwipeAxis)>(key));
+        return None;
+    };
+    if !rect.contains(origin) {
+        return None;
+    }
+    let decided = ctx.data(|d| d.get_temp::<(egui::Pos2, SwipeAxis)>(key)).filter(|(o, _)| *o == origin);
+    if let Some((_, axis)) = decided {
+        return Some(axis);
+    }
+    let d = pos - origin;
+    if d.length() < SWIPE_SLOP {
+        return None;
+    }
+    let axis = if d.x.abs() > d.y.abs() { SwipeAxis::Sideways } else { SwipeAxis::UpDown };
+    ctx.data_mut(|data| data.insert_temp(key, (origin, axis)));
+    Some(axis)
 }
 
 #[cfg(test)]
