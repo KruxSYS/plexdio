@@ -94,7 +94,6 @@ impl Harness {
         }
         self.events.extend([touch(egui::TouchPhase::End, to), button(false, to), egui::Event::PointerGone]);
         self.frame();
-        self.settle();
     }
 
     fn widgets(&self) -> Vec<egui::Rect> {
@@ -278,12 +277,14 @@ fn first_row_cards(h: &Harness) -> Vec<egui::Rect> {
 /// Frames until flings and rubber-banding have come to rest (the first row stops moving).
 fn rest(h: &mut Harness) {
     let (mut last, mut still) = (Vec::new(), 0);
-    for _ in 0..300 {
+    for _ in 0..600 {
         h.frame();
         std::thread::sleep(Duration::from_millis(16));
         let now = first_row_cards(h);
         still = if now == last { still + 1 } else { 0 };
-        if still >= 10 {
+        // Rects snap to whole points, so a slow fling tail can look still for a while: also
+        // wait until nothing animates (egui stops asking for repaints).
+        if still >= 10 && !h.ctx.has_requested_repaint() {
             return;
         }
         last = now;
@@ -322,8 +323,11 @@ fn swipes_on_home_rows_scroll_the_right_way() {
     let start = first_row_cards(&h);
     assert_eq!(start, before, "back at the top");
     h.finger_drag(start[1].center(), start[1].center() - egui::vec2(150.0, 0.0), 8);
+    let lifted = first_row_cards(&h);
     rest(&mut h);
     let swiped = first_row_cards(&h);
+    // A quick swipe flings: the row keeps going after the finger lifts (it used to stop dead).
+    assert_ne!(lefts(&swiped), lefts(&lifted), "the row coasted after the finger lifted: {lifted:?} -> {swiped:?}");
     assert!((swiped[0].top() - start[0].top()).abs() < 1.0, "the page stayed: {start:?} -> {swiped:?}");
     // Cards sit 164 pt apart; the first one in view is now a different, shifted one.
     let shift = (swiped[0].left() - start[0].left()).abs();
@@ -335,7 +339,8 @@ fn swipes_on_home_rows_scroll_the_right_way() {
     assert!(second.len() >= 2, "Home's second row of cards: {second:?}");
     h.finger_drag(second[1].center(), second[1].center() - egui::vec2(150.0, 0.0), 8);
     rest(&mut h);
-    assert_eq!(first_row_cards(&h), first_now, "the first row stayed");
+    let first_after = first_row_cards(&h);
+    assert_eq!(first_after, first_now, "the first row stayed");
     let second_now = row_cards(&h, 1);
     assert!((second_now[0].top() - second[0].top()).abs() < 1.0, "the page stayed: {second:?} -> {second_now:?}");
     assert!((second_now[0].left() - second[0].left()).abs() > 10.0, "the second row scrolled: {second:?} -> {second_now:?}");

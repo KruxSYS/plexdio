@@ -1072,7 +1072,10 @@ pub fn card_row<'a>(
     let touch_drag = ui.input(|i| i.has_touch_screen());
     let row_drag_id = ui.make_persistent_id(egui::IdSalt::new(salt)).with("area");
     let mut area = egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]);
-    if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) {
+    // Also on the frame the finger lifts: the row's drag-to-scroll turns the release velocity
+    // into a fling then, and without it the row stopped dead.
+    let row_has_finger = ui.ctx().dragged_id() == Some(row_drag_id) || ui.ctx().drag_stopped_id() == Some(row_drag_id);
+    if touch_drag && !row_has_finger {
         area = area.scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
     }
     let out = area.show(ui, |ui| {
@@ -1089,7 +1092,7 @@ pub fn card_row<'a>(
     debug_assert_eq!(out.id.with("area"), row_drag_id);
     // `inner_rect` reaches down to the bottom of the page; the row is only as tall as its cards.
     let row_rect = out.inner_rect.intersect(egui::Rect::from_min_size(out.inner_rect.min, out.content_size));
-    if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) && swipe_axis(ui.ctx(), row_rect) == Some(SwipeAxis::Sideways) {
+    if touch_drag && !row_has_finger && swipe_axis(ui.ctx(), row_rect) == Some(SwipeAxis::Sideways) {
         // From the next frame the row's own drag-to-scroll (with its fling) has the finger.
         ui.ctx().set_dragged_id(row_drag_id);
         ui.ctx().request_repaint();

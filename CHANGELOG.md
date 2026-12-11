@@ -10,6 +10,20 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-11
+
+Steady covers in big windows, and flicks that coast on Android.
+
+### Fixed
+
+- **Album covers no longer flicker while scrolling in a large window** (Windows and Linux).
+  Plexdio kept at most 96 covers in memory and, when it went over, dropped the oldest down to
+  72, even ones on screen. A maximised grid on a wide monitor shows more than that (about 75
+  at 2800×1400), so covers kept flashing back to placeholders and reloading. Covers on screen
+  are never dropped now.
+- **Android: a flick on a horizontal row keeps it moving** after you lift your finger, like
+  the page itself, instead of stopping dead.
+
 ## [0.2.4] - 2026-12-11
 
 Smooth scrolling in a maximised window, and silent play.

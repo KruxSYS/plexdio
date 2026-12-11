@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::icons::{self, Icon};
 
-/// Maximum textures kept alive (each is at most 400x400 RGBA).
+/// Textures kept alive beyond the ones on screen (each is at most 400x400 RGBA).
 const MAX_TEXTURES: usize = 96;
+/// Textures drawn this recently count as on screen and are never evicted.
+const IN_VIEW_FRAMES: u64 = 3;
 /// Decoded images turned into textures per frame (see `begin_frame`).
 const MAX_UPLOADS_PER_FRAME: usize = 4;
 
@@ -54,6 +56,19 @@ pub fn placeholder_colors(seed: &str) -> (Color32, Color32) {
     let c1 = egui::ecolor::Hsva::new(hue, 0.45, 0.42, 1.0);
     let c2 = egui::ecolor::Hsva::new((hue + 0.08) % 1.0, 0.55, 0.22, 1.0);
     (c1.into(), c2.into())
+}
+
+/// What [`ArtCache`] evicts: nothing up to [`MAX_TEXTURES`]; past it, the least recently
+/// drawn down to three quarters of the limit, skipping any drawn in the last
+/// [`IN_VIEW_FRAMES`] frames (on screen).
+fn victims<'a, K: Clone + 'a>(used: impl Iterator<Item = (&'a K, u64)>, len: usize, frame: u64) -> Vec<K> {
+    if len <= MAX_TEXTURES {
+        return Vec::new();
+    }
+    let in_view = frame.saturating_sub(IN_VIEW_FRAMES);
+    let mut stale: Vec<(&K, u64)> = used.filter(|(_, u)| *u < in_view).collect();
+    stale.sort_by_key(|x| x.1);
+    stale.into_iter().take(len - MAX_TEXTURES * 3 / 4).map(|(k, _)| k.clone()).collect()
 }
 
 impl ArtCache {
@@ -108,12 +123,17 @@ impl ArtCache {
                 }
             }
         }
-        if self.textures.len() > MAX_TEXTURES {
-            let mut v: Vec<(ArtKey, u64)> = self.textures.iter().map(|(k, (_, f))| (k.clone(), *f)).collect();
-            v.sort_by_key(|x| x.1);
-            for (k, _) in v.into_iter().take(self.textures.len() - MAX_TEXTURES * 3 / 4) {
-                self.textures.remove(&k);
-            }
+        self.evict();
+    }
+
+    /// Over [`MAX_TEXTURES`], drop the least recently drawn textures down to three quarters of
+    /// it, but never one drawn in the last [`IN_VIEW_FRAMES`] frames. A big window can show more
+    /// covers than the limit (a maximised album grid on a wide monitor); evicting those made
+    /// them flash back to placeholders and reload over and over while scrolling.
+    fn evict(&mut self) {
+        let drop = victims(self.textures.iter().map(|(k, (_, used))| (k, *used)), self.textures.len(), self.frame);
+        for k in drop {
+            self.textures.remove(&k);
         }
     }
 
@@ -197,3 +217,25 @@ impl ArtCache {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers_on_screen_are_never_evicted() {
+        // 120 covers on screen this frame (a wide maximised grid), 20 older ones off screen.
+        let frame = 1000;
+        let mut used: Vec<(u32, u64)> = (0..120).map(|k| (k, frame)).collect();
+        used.extend((120..140).map(|k| (k, 500 + k as u64)));
+        let v = victims(used.iter().map(|(k, u)| (k, *u)), used.len(), frame);
+        assert_eq!(v.len(), 20, "only the off-screen ones go: {v:?}");
+        assert!(v.iter().all(|k| *k >= 120));
+        // Under the limit nothing goes; over it, the oldest stale ones go first, down to 3/4.
+        assert!(victims(used[..90].iter().map(|(k, u)| (k, *u)), 90, frame).is_empty());
+        let old: Vec<(u32, u64)> = (0..100).map(|k| (k, k as u64)).collect();
+        let v = victims(old.iter().map(|(k, u)| (k, *u)), 100, frame);
+        assert_eq!(v, (0..28).collect::<Vec<_>>());
+    }
+}
+
