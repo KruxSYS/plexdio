@@ -10,6 +10,31 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-11
+
+Smooth scrolling in a maximised window, and silent play.
+
+### Added
+
+- **Silent play** (Settings → Playback): Plexdio tells your Plex server nothing about what
+  you play, so it does not fill your Plex history, play counts or the server's Now Playing.
+  Switching it on mid-song clears that song from Now Playing at once. Plexdio's own play
+  counts (Most played, shuffle) still update.
+
+### Fixed
+
+- **Scrolling long lists in a maximised window is smooth** (Windows and Linux). The window
+  is now drawn on all processor cores instead of one: scrolling the album grid at
+  2560×1440 went from about 8 to 30 frames a second on a 4-thread PC, and to 70+ on bigger
+  ones.
+- **The mini-player opens at its normal size from a maximised window**, instead of as a huge
+  window. Leaving the mini-player maximises the window again. The maximised size is no longer
+  saved as the normal window size.
+- **Android: swiping up or down on Home's card rows scrolls the page.** Before, a row took
+  every swipe that started on it, so the page only scrolled from the gaps between rows. A
+  sideways swipe still scrolls the row it starts on, and the first swipe after launch works
+  too.
+
 ## [0.2.3] - 2026-12-05
 
 One broken song no longer stops all playback.

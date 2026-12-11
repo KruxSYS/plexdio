@@ -144,7 +144,9 @@ Sound Scope:
   `nearest` when the server offers it, else same artist/genre from the cache. When the queue
   runs out, autoplay picks up from the last track.
 - **Reporting**: `/:/timeline` while playing (every 10 s and on state changes), `/:/scrobble`
-  at 90 %, and star ratings through `/:/rate`.
+  at 90 %, and star ratings through `/:/rate`. **Silent play** (Settings → Playback) sends
+  neither, so nothing you play shows up in the server's history, play counts or Now Playing;
+  Plexdio's own play counts (Most played, shuffle weights) still update.
 - **Discord Rich Presence** (optional): your Discord status shows "Listening to Plexdio" with
   the song, artist, album cover and a progress bar while music plays; pausing clears it. See
   [Discord setup](#discord-setup).
@@ -180,7 +182,7 @@ Sound Scope:
   with the screen off and in other apps, with a notification, lock-screen and headset controls,
   audio-focus and headphone-unplug handling.
 - **Settings**, as cards of rows with switches: streaming quality (original or a bitrate cap
-  via the transcoder), crossfade, normalisation, autoplay, the equaliser, window behaviour,
+  via the transcoder), crossfade, normalisation, autoplay, silent play, the equaliser, window behaviour,
   Discord, zoom, visualiser, downloads, image and audio cache sizes with usage and clear
   buttons, account/sign-out, and **About** (version and build, links to the project page and
   the source). Two columns on wide windows, one on narrow ones.
@@ -716,7 +718,11 @@ Notable choices:
 
 - **CPU-rendered egui** (winit + softbuffer + a software egui renderer) instead of an OpenGL
   backend: the test VM only exposes OpenGL 1.1, and software painting is plenty for a UI at
-  four frames a second. It also keeps the import table system-only.
+  four frames a second. It also keeps the import table system-only. The renderer
+  (`vendor/hdrshot-egui-backend`, patched) draws each frame in horizontal bands on all cores:
+  scrolling the album grid in a maximised 2560×1440 window went from about 125 ms a frame on
+  one core to 31 ms with 4 threads and 11 ms with 32 (`PLEXDIO_PROFILE=1` logs the timings;
+  `PLEXDIO_RENDER_BANDS=1` brings back the old single-threaded path).
 - **On-demand painting.** The UI only redraws for input, for the four-per-second seek-bar
   tick while playing, when a worker reports progress, and on every size change (Windows'
   modal resize loop would otherwise hold the old frame until the mouse is released).

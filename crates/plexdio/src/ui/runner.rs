@@ -691,6 +691,14 @@ impl<A: UiApp> Runner<A> {
             // Status bar, navigation bar and keyboard, for the touch layout to keep clear of.
             let ppp = gfx.window.scale_factor() as f32 * self.ctx.zoom_factor();
             crate::ui::layout::set_insets(&self.ctx, crate::platform::android::insets(ppp));
+            // egui scrolls by drag only once it has seen a touch device, which made the very
+            // first swipe after launch do nothing. A phone has one: announce it up front.
+            if !self.ctx.input(|i| i.has_touch_screen()) {
+                raw_input.events.insert(
+                    0,
+                    egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: egui::TouchPhase::Cancel, pos: egui::Pos2::ZERO, force: None },
+                );
+            }
         }
 
         let app = &mut self.app;
