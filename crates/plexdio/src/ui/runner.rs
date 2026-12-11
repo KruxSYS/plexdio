@@ -1050,6 +1050,46 @@ impl<A: UiApp> ApplicationHandler<RunnerEvent> for Runner<A> {
 mod tests {
     use super::*;
 
+    /// Draws a frame of text, rounded frames, strokes and a gradient-free fill with `bands`.
+    fn banded_frame(bands: usize, w: usize, h: usize) -> Vec<[u8; 4]> {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::Frame::group(ui.style()).corner_radius(8.0).show(ui, |ui| {
+                for i in 0..12 {
+                    ui.label(format!("Row {i}: the quick brown fox jumps over the lazy dog"));
+                }
+            });
+            ui.painter().circle_filled(egui::pos2(150.0, 90.0), 37.3, egui::Color32::from_rgb(200, 80, 40));
+            ui.painter().line_segment([egui::pos2(3.0, 3.0), egui::pos2(197.0, 141.0)], (1.5, egui::Color32::WHITE));
+        });
+        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let mut r = EguiSoftwareRender::new(egui_software_backend::ColorFieldOrder::Bgra);
+        let mut px = vec![[0u8; 4]; w * h];
+        let mut textures = out.textures_delta;
+        render_banded(&mut r, &mut px, w, h, bands, Some(0x0010_2030), &prims, &textures, out.pixels_per_point);
+        textures.clear();
+        px
+    }
+
+    #[test]
+    fn bands_draw_what_the_whole_frame_draws() {
+        let (w, h) = (200, 144);
+        let whole = banded_frame(1, w, h);
+        assert!(whole.iter().any(|p| p[..3] != [0x30, 0x20, 0x10]), "something was drawn");
+        // MIN_BAND_ROWS keeps bands at 48 rows here: 3 bands, seams at rows 48 and 96.
+        for bands in [2, 3, 64] {
+            let split = banded_frame(bands, w, h);
+            // Interpolated colours and texture coordinates start fresh at a band's first row, so
+            // they may differ in the last bit or two; nothing else may.
+            let worst = whole.iter().zip(&split).flat_map(|(a, b)| (0..4).map(move |c| a[c].abs_diff(b[c]))).max().unwrap();
+            assert!(worst <= 3, "{bands} bands differ by up to {worst}");
+        }
+    }
+
     #[test]
     fn video_is_scaled_into_its_rectangle_only() {
         // A 2×2 picture (red, green / blue, white) scaled into a 4×4 area of a 6×6 buffer.

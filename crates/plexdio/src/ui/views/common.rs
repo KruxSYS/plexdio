@@ -1070,7 +1070,7 @@ pub fn card_row<'a>(
     mut on_click: impl FnMut(usize, &egui::Response),
 ) {
     let touch_drag = ui.input(|i| i.has_touch_screen());
-    let row_drag_id = ui.make_persistent_id(salt).with("area");
+    let row_drag_id = ui.make_persistent_id(egui::IdSalt::new(salt)).with("area");
     let mut area = egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]);
     if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) {
         area = area.scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
@@ -1087,7 +1087,9 @@ pub fn card_row<'a>(
         });
     });
     debug_assert_eq!(out.id.with("area"), row_drag_id);
-    if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) && swipe_axis(ui.ctx(), out.inner_rect) == Some(SwipeAxis::Sideways) {
+    // `inner_rect` reaches down to the bottom of the page; the row is only as tall as its cards.
+    let row_rect = out.inner_rect.intersect(egui::Rect::from_min_size(out.inner_rect.min, out.content_size));
+    if touch_drag && ui.ctx().dragged_id() != Some(row_drag_id) && swipe_axis(ui.ctx(), row_rect) == Some(SwipeAxis::Sideways) {
         // From the next frame the row's own drag-to-scroll (with its fling) has the finger.
         ui.ctx().set_dragged_id(row_drag_id);
         ui.ctx().request_repaint();
@@ -1133,6 +1135,40 @@ pub fn swipe_axis(ctx: &egui::Context, rect: egui::Rect) -> Option<SwipeAxis> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Presses at (50, 50), moves by each step, and returns the axis after every frame.
+    fn swipe(steps: &[(f32, f32)], row: egui::Rect) -> Vec<Option<SwipeAxis>> {
+        let ctx = egui::Context::default();
+        let mut pos = egui::pos2(50.0, 50.0);
+        let mut seen = Vec::new();
+        let frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput { events, ..Default::default() };
+            let mut axis = None;
+            ctx.run_ui(raw, |ui| axis = swipe_axis(ui.ctx(), row)).textures_delta.clear();
+            axis
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        seen.push(frame(vec![press]));
+        for (dx, dy) in steps {
+            pos += egui::vec2(*dx, *dy);
+            seen.push(frame(vec![egui::Event::PointerMoved(pos)]));
+        }
+        seen
+    }
+
+    #[test]
+    fn a_swipe_is_sideways_or_up_down_once_it_moved() {
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 100.0));
+        // Under the slop nothing is decided; then the dominant direction wins.
+        assert_eq!(swipe(&[(4.0, 1.0), (12.0, 3.0)], row), vec![None, None, Some(SwipeAxis::Sideways)]);
+        assert_eq!(swipe(&[(2.0, 14.0)], row), vec![None, Some(SwipeAxis::UpDown)]);
+        // A page scroll that later drifts sideways stays a page scroll.
+        assert_eq!(swipe(&[(0.0, 15.0), (60.0, 0.0)], row), vec![None, Some(SwipeAxis::UpDown), Some(SwipeAxis::UpDown)]);
+        // A drag that started outside the row is none of its business.
+        let elsewhere = egui::Rect::from_min_size(egui::pos2(0.0, 200.0), egui::vec2(400.0, 100.0));
+        assert_eq!(swipe(&[(30.0, 0.0)], elsewhere), vec![None, None]);
+    }
 
     #[test]
     fn click_toggle_and_range_select() {
