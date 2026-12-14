@@ -204,17 +204,25 @@ fn load(shared: &Shared, key: &ArtKey) -> Result<DecodedImage, String> {
         }
         let _ = std::fs::remove_file(&path);
     }
-    let Some((_, pms)) = server else {
-        return Err("offline".into());
-    };
-    let url = if key.thumb.starts_with("http://") || key.thumb.starts_with("https://") {
-        key.thumb.clone()
-    } else {
-        pms.photo_url(&key.thumb, key.size, key.size)
-    };
-    let (_, _, rd) = pms.http().get_stream(&url, None).map_err(|e| e.to_string())?;
+    let absolute = key.thumb.starts_with("http://") || key.thumb.starts_with("https://");
+    let on_server = server.as_ref().is_some_and(|(_, pms)| key.thumb.starts_with(pms.base()));
     let mut bytes = Vec::new();
-    rd.take(16 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if absolute && !on_server {
+        // Art from elsewhere (YouTube Music covers): a plain request, without the Plex
+        // client headers, and it works without a Plex server.
+        let resp = plain_agent().get(&sized_url(&key.thumb, key.size)).call().map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
+        }
+        resp.into_body().into_with_config().limit(16 * 1024 * 1024).reader().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    } else {
+        let Some((_, pms)) = server else {
+            return Err("offline".into());
+        };
+        let url = if absolute { key.thumb.clone() } else { pms.photo_url(&key.thumb, key.size, key.size) };
+        let (_, _, rd) = pms.http().get_stream(&url, None).map_err(|e| e.to_string())?;
+        rd.take(16 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    }
     let img = decode(&bytes, key.size)?;
     if std::fs::write(&path, &bytes).is_ok() {
         let mut w = shared.written_since_trim.lock().map(|g| *g).unwrap_or(0);
@@ -229,6 +237,31 @@ fn load(shared: &Shared, key: &ArtKey) -> Result<DecodedImage, String> {
         }
     }
     Ok(img)
+}
+
+fn plain_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| crate::ytm::client::agent(std::time::Duration::from_secs(20)))
+}
+
+/// Google image URLs end in a size (`…=w226-h226-l90-rj`): ask for the size shown instead.
+pub fn sized_url(url: &str, size: u32) -> String {
+    let google = url.contains("googleusercontent.com") || url.contains("ggpht.com");
+    let Some((head, tail)) = url.rsplit_once('=').filter(|_| google) else { return url.to_string() };
+    let mut parts: Vec<String> = tail.split('-').map(str::to_string).collect();
+    let mut changed = false;
+    for p in parts.iter_mut() {
+        let dim = p.strip_prefix('w').or_else(|| p.strip_prefix('h')).or_else(|| p.strip_prefix('s'));
+        if dim.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+            *p = format!("{}{size}", &p[..1]);
+            changed = true;
+        }
+    }
+    if changed {
+        format!("{head}={}", parts.join("-"))
+    } else {
+        url.to_string()
+    }
 }
 
 /// Decode JPEG/PNG and fit into `size`x`size` (keeping aspect ratio).
@@ -309,6 +342,14 @@ mod tests {
         assert!(dir.join("9.jpg").exists(), "newest stays");
         assert!(crate::paths::dir_size(&dir) <= 5000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn google_art_is_asked_for_at_the_size_shown() {
+        assert_eq!(sized_url("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj", 300), "https://lh3.googleusercontent.com/abc=w300-h300-l90-rj");
+        assert_eq!(sized_url("https://yt3.ggpht.com/x=s88-c-k", 200), "https://yt3.ggpht.com/x=s200-c-k");
+        assert_eq!(sized_url("http://127.0.0.1:1/ytm/art/a=w60-h60", 300), "http://127.0.0.1:1/ytm/art/a=w60-h60");
+        assert_eq!(sized_url("https://lh3.googleusercontent.com/plain", 300), "https://lh3.googleusercontent.com/plain");
     }
 
     #[test]

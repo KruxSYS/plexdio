@@ -45,6 +45,8 @@ pub enum Icon {
     Down,
     /// Two grip lines (drag to reorder, touch layout).
     Handle,
+    /// A disc with a play mark (streaming from the internet: the YouTube Music tab).
+    Stream,
 }
 
 /// Paint `icon` into `rect` using `color`.
@@ -63,6 +65,10 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Play => {
             p.add(fill_poly(vec![at(7.0, 4.5), at(19.5, 12.0), at(7.0, 19.5)]));
+        }
+        Icon::Stream => {
+            p.circle_stroke(c, 9.0 * u, stroke);
+            p.add(fill_poly(vec![at(10.0, 8.0), at(16.5, 12.0), at(10.0, 16.0)]));
         }
         Icon::Pause => {
             p.rect_filled(Rect::from_min_max(at(6.0, 4.5), at(10.0, 19.5)), 1.0 * u, color);

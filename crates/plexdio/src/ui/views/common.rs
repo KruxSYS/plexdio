@@ -17,6 +17,17 @@ pub enum LibTab {
     Genres,
 }
 
+/// Sub-tabs of the YouTube Music tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YtTab {
+    Home,
+    /// Liked songs.
+    Songs,
+    Albums,
+    Artists,
+    Playlists,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
     Home,
@@ -34,6 +45,9 @@ pub enum Route {
     /// Full-screen Now playing page with the retro visualiser.
     NowPlaying,
     Settings,
+    /// YouTube Music (only while it is turned on). Its albums, artists and playlists open in the
+    /// ordinary album/artist/playlist pages, with negative ids.
+    YouTube(YtTab),
 }
 
 /// A started radio station, shown as its own page (like Spotify's radio playlists).
@@ -88,6 +102,12 @@ pub enum UiAction {
     SetOffline(Vec<crate::cache::offline::Pin>, bool),
     /// Try failed downloads again.
     RetryDownloads,
+    /// Search YouTube Music (an empty query goes back to the tab).
+    YtSearch(String),
+    /// Open the YouTube Music sign-in.
+    YtSignIn,
+    /// Fetch a YouTube Music page again (after an error).
+    YtRetry(String),
 }
 
 /// Selected rows of one track list (click, Ctrl+click, Shift+click, Ctrl+A).
@@ -391,6 +411,12 @@ pub fn download_button(ui: &mut egui::Ui, ctx: &mut ViewCtx, pins: Vec<crate::ca
 /// adds `ids` to it.
 pub fn add_to_playlist_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], skip: Option<Id>) {
     ui.set_min_width(200.0);
+    if ids.iter().any(|id| crate::ytm::catalog::is_yt(*id)) {
+        // TODO(M6, playlist merge): YouTube songs go into Plex playlists (matched, or in the
+        // playlist's local overlay). Until then the menu says so instead of failing.
+        ui.add_enabled(false, egui::Button::new("YouTube songs can't be added to playlists yet"));
+        return;
+    }
     if ui.button("New playlist…").clicked() {
         ctx.actions.push(UiAction::NewPlaylist(ids.to_vec()));
         ui.close();
@@ -864,6 +890,8 @@ pub fn selection_bar(ui: &mut egui::Ui, ctx: &mut ViewCtx, bottom: egui::Pos2) {
 pub fn track_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id, ids: &[Id], row: usize, playlist: Option<Id>) {
     let Some(t) = ctx.lib.track(id) else { return };
     let (album_id, artist_id, rating) = (t.album_id, t.artist_id, t.user_rating);
+    // YouTube Music songs: no rating, radio or download (those are Plex features).
+    let yt = crate::ytm::catalog::is_yt(id);
     ui.set_min_width(180.0);
     if ui.button("Play").clicked() {
         ctx.actions.push(UiAction::Play(ids.to_vec(), row));
@@ -884,12 +912,12 @@ pub fn track_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id, ids: &[Id], row:
             ui.close();
         }
     }
-    if ui.button("Start track radio").clicked() {
+    if !yt && ui.button("Start track radio").clicked() {
         ctx.actions.push(UiAction::Radio(RadioSeed::Track(id)));
         ui.close();
     }
     ui.separator();
-    if ui.button("Go to album").clicked() {
+    if ctx.lib.album(album_id).is_some() && ui.button("Go to album").clicked() {
         ctx.actions.push(UiAction::Navigate(Route::Album(album_id)));
         ui.close();
     }
@@ -898,18 +926,21 @@ pub fn track_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id, ids: &[Id], row:
         ui.close();
     }
     let pin = (crate::cache::offline::PinKind::Track, id);
-    if ctx.offline.pinned(pin) {
+    if !yt && ctx.offline.pinned(pin) {
         if ui.button("Remove download").clicked() {
             ctx.actions.push(UiAction::SetOffline(vec![pin], false));
             ui.close();
         }
-    } else if !ctx.offline.has(id) && ui.button("Download").clicked() {
+    } else if !yt && !ctx.offline.has(id) && ui.button("Download").clicked() {
         ctx.actions.push(UiAction::SetOffline(vec![pin], true));
         ui.close();
     }
     if ui.button("Track info…").clicked() {
         ctx.actions.push(UiAction::TrackInfo(id));
         ui.close();
+    }
+    if yt {
+        return;
     }
     ui.separator();
     ui.horizontal(|ui| {

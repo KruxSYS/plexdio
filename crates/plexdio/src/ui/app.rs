@@ -1538,6 +1538,13 @@ impl PlexdioApp {
                 go = Some(target);
             }
         }
+        if self.ytm.enabled() && nav_button(ui, cat == 6, Icon::Stream, "YouTube Music") {
+            // Back to the sub-tab last shown.
+            go = Some(match &self.route {
+                Route::YouTube(t) => Route::YouTube(*t),
+                _ => Route::YouTube(super::views::common::YtTab::Home),
+            });
+        }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(10.0);
             let (clicked, rect) = nav_button_at(ui, cat == 4, Icon::Settings, "Settings");
@@ -1569,6 +1576,10 @@ impl PlexdioApp {
     }
 
     pub fn navigate(&mut self, r: Route) {
+        // YouTube pages only exist while YouTube Music is on.
+        if (matches!(r, Route::YouTube(_)) || ytm::yt_detail(&r).is_some()) && !self.ytm.enabled() {
+            return;
+        }
         if r != Route::NowPlaying {
             self.np.fullscreen = false;
         }
@@ -1626,6 +1637,9 @@ impl PlexdioApp {
                 self.offline_dl.failed.clear();
                 self.reconcile_downloads();
             }
+            UiAction::YtSearch(q) => self.ytm_search(q),
+            UiAction::YtSignIn => self.ytm_open_sign_in(false),
+            UiAction::YtRetry(key) => self.ytm_request(&key, true),
             UiAction::RenamePlaylist(pl) => {
                 if let Some(p) = self.can_edit_playlist(pl) {
                     self.dialog = Some(Dialog::Rename { playlist: pl, title: p.title.to_string() });
@@ -3597,8 +3611,11 @@ impl PlexdioApp {
             return;
         }
         if let Route::Artist(id) = self.route {
-            self.ensure_similar(id);
+            if !crate::ytm::catalog::is_yt(id) {
+                self.ensure_similar(id);
+            }
         }
+        self.ytm_prepare();
         let Some(lib) = self.library.as_ref() else {
             ui.horizontal(|ui| {
                 theme::spinner(ui, 16.0);
@@ -3623,6 +3640,32 @@ impl PlexdioApp {
         let mut prefs_changed = false;
         let route = self.route.clone();
         let greeting = greeting();
+        // A YouTube album/artist/playlist page is drawn once its page arrived.
+        if let Some(key) = self.ytm_detail_key(&route) {
+            match self.ytm.pages.get(&key) {
+                Some(super::views::youtube::PageState::Ready(_)) => {}
+                Some(super::views::youtube::PageState::Failed(e)) => {
+                    let e = e.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("Couldn't load this from YouTube Music: {e}")).color(theme::ERROR));
+                        if theme::link(ui, "Try again").clicked() {
+                            actions.push(UiAction::YtRetry(key.clone()));
+                        }
+                    });
+                    for a in actions {
+                        self.apply_action(a);
+                    }
+                    return;
+                }
+                _ => {
+                    super::views::youtube::loading(ui);
+                    return;
+                }
+            }
+        } else if ytm::yt_detail(&route).is_some() {
+            ui.label(RichText::new("This YouTube Music page is no longer available.").color(theme::TEXT_DIM));
+            return;
+        }
         let now_playing = self.playback.track.as_ref().map(|t| t.id);
         let cache_gen = self.audio_cache.generation();
         if cache_gen != self.audio_cached_gen {
@@ -3680,6 +3723,15 @@ impl PlexdioApp {
                     Route::Mix(key) => detail::mix_view(ui, &mut vc, key),
                     Route::Radio => detail::radio_view(ui, &mut vc, self.radio_station.as_ref()),
                     Route::Search => search::search_view(ui, &mut vc, &mut self.search, self.library_ver),
+                    Route::YouTube(tab) => {
+                        let pages = super::views::youtube::YtPages {
+                            pages: &self.ytm.pages,
+                            signed_in: self.ytm.signed_in(),
+                            search: &mut self.ytm.search,
+                            query: self.ytm.query.as_deref(),
+                        };
+                        super::views::youtube::youtube_view(ui, &mut vc, *tab, pages);
+                    }
                     Route::Settings | Route::NowPlaying => {}
                 }
             }
@@ -4371,12 +4423,16 @@ fn greeting() -> String {
 
 /// Sidebar group a route belongs to (0 home, 1 search, 2 library, 3 playlists, 4 settings).
 fn route_category(r: &Route) -> u8 {
+    if ytm::yt_detail(r).is_some() {
+        return 6;
+    }
     match r {
         Route::Home | Route::Mix(_) => 0,
         Route::Search => 1,
         Route::Library(_) | Route::Artist(_) | Route::Album(_) | Route::Genre(_) => 2,
         Route::Playlists | Route::Playlist(_) => 3,
         Route::Settings => 4,
+        Route::YouTube(_) => 6,
         // Not sidebar entries; nothing is highlighted.
         Route::Radio | Route::NowPlaying => 5,
     }

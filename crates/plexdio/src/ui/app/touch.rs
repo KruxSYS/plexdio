@@ -188,6 +188,7 @@ impl PlexdioApp {
                 Route::Radio => "Radio",
                 Route::NowPlaying => "Now playing",
                 Route::Settings => "Settings",
+                Route::YouTube(_) => "YouTube Music",
             };
             ui.label(RichText::new(title).size(18.0).strong());
         });
@@ -195,13 +196,17 @@ impl PlexdioApp {
 
     /// Bottom navigation (or the rail): Home, Search, Library, Playlists, Settings.
     fn touch_nav(&mut self, ui: &mut egui::Ui, rail: bool) {
-        let items = [
+        let mut items = vec![
             (Route::Home, Icon::Home, "Home"),
             (Route::Search, Icon::Search, "Search"),
             (Route::Library(LibTab::Albums), Icon::Library, "Library"),
             (Route::Playlists, Icon::Playlist, "Playlists"),
             (Route::Settings, Icon::Settings, "Settings"),
         ];
+        if self.ytm.enabled() {
+            // Before Settings; a short label so six fit on a phone.
+            items.insert(4, (Route::YouTube(crate::ui::views::common::YtTab::Home), Icon::Stream, "YouTube"));
+        }
         let area = ui.max_rect();
         let n = items.len() as f32;
         let cat = route_category(&self.route);
@@ -238,6 +243,7 @@ impl PlexdioApp {
             // Like the sidebar: a fresh history, the library tab kept.
             let r = match (&r, &self.route) {
                 (Route::Library(_), Route::Library(t)) => Route::Library(*t),
+                (Route::YouTube(_), Route::YouTube(t)) => Route::YouTube(*t),
                 _ => r,
             };
             self.history.clear();

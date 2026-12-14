@@ -123,6 +123,20 @@ impl ExtCatalog {
         }
     }
 
+    /// The id of a linked artist, creating a bare entry (name only) when it is new, so the
+    /// artist can be opened; its page fills in the rest.
+    fn link_artist(&mut self, link: &super::Link) -> Option<Id> {
+        let yt = link.id.as_deref()?;
+        let id = self.id(yt);
+        if !self.artists.contains_key(&id) && !link.name.is_empty() {
+            self.artists.insert(
+                id,
+                Artist { id, title: Arc::from(link.name.as_str()), sort_key: Arc::from(sort_key(&link.name).as_str()), thumb: None, genre: None, summary: None, added_at: 0 },
+            );
+        }
+        Some(id)
+    }
+
     pub fn yt_id(&self, id: Id) -> Option<&str> {
         self.yt.get(&id).map(String::as_str)
     }
@@ -132,7 +146,7 @@ impl ExtCatalog {
     pub fn add_song(&mut self, s: &Song) -> Id {
         let id = self.id(&s.video_id);
         let album_id = s.album.as_ref().and_then(|a| a.id.as_deref()).map(|a| self.id(a));
-        let artist_id = s.artists.iter().find_map(|a| a.id.as_deref()).map(|a| self.id(a));
+        let artist_id = s.artists.iter().find_map(|a| self.link_artist(a));
         let artist = s.artist_line();
         let old = self.tracks.get(&id);
         let track = Track {
@@ -169,7 +183,7 @@ impl ExtCatalog {
         let thumb = c.thumb.as_deref().map(Arc::from);
         match c.kind {
             Kind::Album => {
-                let artist_id = c.artist.as_ref().and_then(|a| a.id.as_deref()).map(|a| self.id(a)).unwrap_or(0);
+                let artist_id = c.artist.as_ref().and_then(|a| self.link_artist(a)).unwrap_or(0);
                 let old = self.albums.get(&id);
                 let album = Album {
                     id,
@@ -241,7 +255,7 @@ impl ExtCatalog {
         let h = page.header.as_ref();
         if key.starts_with("MPRE") {
             let id = self.id(key);
-            let artist_id = h.and_then(|h| h.artist.as_ref()).and_then(|a| a.id.as_deref()).map(|a| self.id(a)).unwrap_or(0);
+            let artist_id = h.and_then(|h| h.artist.as_ref()).and_then(|a| self.link_artist(a)).unwrap_or(0);
             let year = h.and_then(|h| h.year).unwrap_or(0);
             let album_title = h.map(|h| h.title.clone()).unwrap_or_default();
             let artist_name = h.and_then(|h| h.artist.as_ref()).map(|a| a.name.clone()).unwrap_or_default();
@@ -462,6 +476,8 @@ mod tests {
         assert_eq!((album.title.as_ref(), album.year, album.leaf_count), ("Tidal Lights", 2024, 2));
         let t = &c.tracks[&ids[1]];
         assert_eq!((t.album.as_ref(), t.artist.as_ref(), t.index, t.album_id), ("Tidal Lights", "Neon Harbour", 2, album.id));
+        // The linked artist can be opened before its page was loaded.
+        assert_eq!(c.artists[&album.artist_id].title.as_ref(), "Neon Harbour");
         assert_eq!(video_id(t), Some("v2"));
         assert_eq!(c.album_tracks[&album.id], ids);
     }

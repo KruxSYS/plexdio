@@ -339,7 +339,7 @@ impl BrowseState {
     }
 }
 
-fn tab_button(ui: &mut egui::Ui, current: LibTab, tab: LibTab, label: &str) -> bool {
+pub(crate) fn tab_button<T: PartialEq>(ui: &mut egui::Ui, current: T, tab: T, label: &str) -> bool {
     let sel = current == tab;
     let text = RichText::new(label).size(14.0).color(if sel { theme::ACCENT } else { theme::TEXT });
     let mut button = egui::Button::new(text).corner_radius(theme::RADIUS_U8).min_size(egui::vec2(70.0, 30.0));
@@ -349,7 +349,7 @@ fn tab_button(ui: &mut egui::Ui, current: LibTab, tab: LibTab, label: &str) -> b
     ui.add(button).clicked()
 }
 
-fn filter_box(ui: &mut egui::Ui, filter: &mut String, hint: &str) {
+pub(crate) fn filter_box(ui: &mut egui::Ui, filter: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(filter)
             .min_size(egui::vec2(0.0, crate::ui::layout::target(ui, 0.0)))
@@ -507,7 +507,7 @@ fn jump_bar(ui: &mut egui::Ui, rect: egui::Rect, index: &[(char, usize)]) -> Opt
 }
 
 /// A row of controls: one line on the desktop, wrapping onto more lines in the touch layout.
-fn hrow<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+pub(crate) fn hrow<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
     if crate::ui::layout::is_touch(ui.ctx()) {
         ui.horizontal_wrapped(add)
     } else {

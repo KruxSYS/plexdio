@@ -84,7 +84,8 @@ pub fn album_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
     let total: u64 = ids.iter().filter_map(|t| lib.track(*t)).map(|t| t.duration_ms as u64).sum();
     let year = if a.year > 0 { format!("{} · ", a.year) } else { String::new() };
     let sub = format!("{}{}{} tracks · {}", year, a.genre.as_deref().map(|g| format!("{g} · ")).unwrap_or_default(), ids.len(), fmt_long_duration(total));
-    hero(ui, ctx, Hero { thumb: a.thumb.as_deref(), seed: &a.title, round: false, kind: "ALBUM", title: &a.title, sub: &sub });
+    let kind = if crate::ytm::catalog::is_yt(id) { "YOUTUBE MUSIC ALBUM" } else { "ALBUM" };
+    hero(ui, ctx, Hero { thumb: a.thumb.as_deref(), seed: &a.title, round: false, kind, title: &a.title, sub: &sub });
     let artist_id = a.artist_id;
     ui.horizontal(|ui| {
         if lib.artist(artist_id).is_some() {
@@ -100,9 +101,13 @@ pub fn album_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         about(ui, summary, 2, ("album", id));
     }
     ui.add_space(8.0);
+    let yt = crate::ytm::catalog::is_yt(id);
     ui.horizontal(|ui| {
-        play_buttons(ui, ctx, &ids, Some(RadioSeed::Album(id)));
-        download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Album, id)], &ids);
+        // YouTube Music albums: no radio or offline download (Plex features).
+        play_buttons(ui, ctx, &ids, (!yt).then_some(RadioSeed::Album(id)));
+        if !yt {
+            download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Album, id)], &ids);
+        }
     });
     ui.add_space(8.0);
     track_table(ui, ctx, &ids, TableOpts { album: false, artist: true, track_numbers: true, art: false, playlist: None }, "album-tracks");
@@ -114,39 +119,51 @@ pub fn artist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         ui.label(RichText::new("This artist is no longer in the library.").color(theme::TEXT_DIM));
         return;
     };
-    let albums: Vec<usize> = lib.artist_albums.get(&id).cloned().unwrap_or_default();
+    let yt = crate::ytm::catalog::is_yt(id);
+    // Album ids: the Plex index keeps positions in `lib.albums`; YouTube artists list theirs.
+    let albums: Vec<Id> = if yt {
+        lib.ext.artist_albums.get(&id).cloned().unwrap_or_default()
+    } else {
+        lib.artist_albums.get(&id).map(|v| v.iter().map(|&i| lib.albums[i].id).collect()).unwrap_or_default()
+    };
+    let albums: Vec<&crate::library_model::Album> = albums.iter().filter_map(|a| lib.album(*a)).collect();
     let ids = lib.artist_track_ids(id);
-    let sub = format!("{}{} albums · {} tracks", a.genre.as_deref().map(|g| format!("{g} · ")).unwrap_or_default(), albums.len(), ids.len());
+    let what = if yt { "top songs" } else { "tracks" };
+    let sub = format!("{}{} albums · {} {what}", a.genre.as_deref().map(|g| format!("{g} · ")).unwrap_or_default(), albums.len(), ids.len());
     let mut open = None;
     let mut open_artist = None;
     // One scroll area for the whole page (like Spotify), so Discography is reachable in small
     // windows instead of being squeezed into whatever height is left.
     egui::ScrollArea::vertical().id_salt(("artist-page", id)).auto_shrink([false, false]).show(ui, |ui| {
-        hero(ui, ctx, Hero { thumb: a.thumb.as_deref(), seed: &a.title, round: true, kind: "ARTIST", title: &a.title, sub: &sub });
-        play_buttons(ui, ctx, &ids, Some(RadioSeed::Artist(id)));
+        let kind = if yt { "YOUTUBE MUSIC ARTIST" } else { "ARTIST" };
+        hero(ui, ctx, Hero { thumb: a.thumb.as_deref(), seed: &a.title, round: true, kind, title: &a.title, sub: &sub });
+        play_buttons(ui, ctx, &ids, (!yt).then_some(RadioSeed::Artist(id)));
         ui.add_space(10.0);
         // Popular: most played tracks of the artist.
         let mut top: Vec<Id> = ids.clone();
-        top.sort_by_key(|t| std::cmp::Reverse(lib.track(*t).map(|t| t.view_count).unwrap_or(0)));
+        // YouTube lists its top songs in order already.
+        if !yt {
+            top.sort_by_key(|t| std::cmp::Reverse(lib.track(*t).map(|t| t.view_count).unwrap_or(0)));
+        }
         top.truncate(5);
         ui.label(RichText::new("Popular").size(18.0).strong());
         track_list(ui, ctx, &top, TableOpts { album: true, artist: false, track_numbers: false, art: true, playlist: None }, top.len(), "artist-popular");
         ui.add_space(10.0);
         ui.label(RichText::new("Discography").size(18.0).strong());
         ui.add_space(6.0);
-        let subs: Vec<String> = albums.iter().map(|&i| if lib.albums[i].year > 0 { lib.albums[i].year.to_string() } else { "Album".into() }).collect();
+        let subs: Vec<String> = albums.iter().map(|al| if al.year > 0 { al.year.to_string() } else { "Album".into() }).collect();
         card_grid_inline(
             ui,
             ctx.art,
             albums.len(),
             false,
             |i| {
-                let al = &lib.albums[albums[i]];
+                let al = albums[i];
                 CardItem { thumb: al.thumb.as_deref(), title: &al.title, subtitle: &subs[i], seed: &al.title }
             },
             |i, r| {
                 if r.clicked() {
-                    open = Some(lib.albums[albums[i]].id);
+                    open = Some(albums[i].id);
                 }
             },
         );
@@ -195,14 +212,24 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
     };
     let ids: Vec<Id> = lib.playlist_rows(p).into_iter().map(|i| p.items[i]).collect();
     let total: u64 = ids.iter().filter_map(|t| lib.track(*t)).map(|t| t.duration_ms as u64).sum();
-    let sub = format!("{}{} · {}", if p.smart { "Smart playlist · " } else { "" }, plural(ids.len(), "track", "tracks"), fmt_long_duration(total));
+    let yt = crate::ytm::catalog::is_yt(id);
+    let kind_label = if yt {
+        "YouTube Music · "
+    } else if p.smart {
+        "Smart playlist · "
+    } else {
+        ""
+    };
+    let sub = format!("{kind_label}{} · {}", plural(ids.len(), "track", "tracks"), fmt_long_duration(total));
     hero(ui, ctx, Hero { thumb: p.composite.as_deref(), seed: &p.title, round: false, kind: "PLAYLIST", title: &p.title, sub: &sub });
     if ctx.is_touch() {
         // Touch: the buttons wrap, ⋮ opens a sheet, and Edit turns on remove buttons and drag handles.
         let editing = ctx.editing() == Some(id);
         ui.horizontal_wrapped(|ui| {
             play_buttons(ui, ctx, &ids, None);
-            download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
+            if !yt {
+                download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
+            }
             if !p.smart {
                 if icons::button(ui, Icon::More, 26.0, false).clicked() {
                     ctx.open_sheet(MenuSheet::Playlist(id));
@@ -221,7 +248,9 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         });
     } else { ui.horizontal(|ui| {
         play_buttons(ui, ctx, &ids, None);
-        download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
+        if !yt {
+            download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
+        }
         if !p.smart {
             let more = icons::button(ui, Icon::More, 30.0, false).on_hover_text("More options");
             egui::Popup::menu(&more).show(|ui| {

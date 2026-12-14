@@ -5,3 +5,4 @@ pub mod login;
 pub mod search;
 pub mod servers;
 pub mod track_info;
+pub mod youtube;
