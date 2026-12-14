@@ -3652,6 +3652,7 @@ impl PlexdioApp {
         let mut prefs_changed = false;
         let route = self.route.clone();
         let greeting = greeting();
+        let yt_playlists = if route == Route::Playlists { self.ytm_library_playlists() } else { Vec::new() };
         // A YouTube album/artist/playlist page is drawn once its page arrived.
         if let Some(key) = self.ytm_detail_key(&route) {
             match self.ytm.pages.get(&key) {
@@ -3696,6 +3697,7 @@ impl PlexdioApp {
                 offline: &self.offline_dl,
                 cached: &self.audio_cached,
                 touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
+                yt_playlists: &yt_playlists,
             };
             use super::views::{detail, library, search};
             // Touch: pages with a header over a track list scroll as a whole (the header would

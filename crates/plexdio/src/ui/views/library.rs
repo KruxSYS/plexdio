@@ -621,7 +621,7 @@ pub fn library_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut BrowseStat
                     scroll_to,
                     |i| {
                         let a = &lib.albums[v[i]];
-                        CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
+                        CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
                     },
                     |i, r| {
                         if r.clicked() {
@@ -667,7 +667,7 @@ pub fn library_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut BrowseStat
                     scroll_to,
                     |i| {
                         let a = &lib.artists[v[i]];
-                        CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: a.genre.as_deref().unwrap_or("Artist"), seed: &a.title }
+                        CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: a.genre.as_deref().unwrap_or("Artist"), seed: &a.title }
                     },
                     |i, r| {
                         if r.clicked() {
@@ -761,29 +761,41 @@ pub fn playlists_view(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
     });
     ui.add_space(8.0);
     let lib = ctx.lib;
-    if lib.playlists.is_empty() {
+    // Plex playlists, then the YouTube Music ones (badged).
+    let all: Vec<&crate::library_model::Playlist> = lib.playlists.iter().chain(ctx.yt_playlists.iter().filter_map(|id| lib.playlist(*id))).collect();
+    if all.is_empty() {
         ui.label(RichText::new("No playlists in this library yet.").color(theme::TEXT_DIM));
         return;
     }
-    let subs: Vec<String> = lib
-        .playlists
+    let subs: Vec<String> = all
         .iter()
-        .map(|p| format!("{}{} tracks · {}", if p.smart { "Smart · " } else { "" }, p.leaf_count, fmt_long_duration(p.duration_ms)))
+        .map(|p| {
+            if crate::ytm::catalog::is_yt(p.id) {
+                if p.leaf_count > 0 {
+                    format!("{} tracks · {}", p.leaf_count, fmt_long_duration(p.duration_ms))
+                } else {
+                    "Playlist".into()
+                }
+            } else {
+                format!("{}{} tracks · {}", if p.smart { "Smart · " } else { "" }, p.leaf_count, fmt_long_duration(p.duration_ms))
+            }
+        })
         .collect();
     let mut open = None;
     card_grid(
         ui,
         ctx.art,
-        lib.playlists.len(),
+        all.len(),
         false,
         "playlists-grid",
         |i| {
-            let p = &lib.playlists[i];
-            CardItem { thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
+            let p = all[i];
+            let badge = crate::ytm::catalog::is_yt(p.id).then_some("YouTube");
+            CardItem { badge, thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
         },
         |i, r| {
             if r.clicked() {
-                open = Some(lib.playlists[i].id);
+                open = Some(all[i].id);
             }
         },
     );

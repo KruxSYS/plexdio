@@ -159,7 +159,7 @@ pub fn artist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
             false,
             |i| {
                 let al = albums[i];
-                CardItem { thumb: al.thumb.as_deref(), title: &al.title, subtitle: &subs[i], seed: &al.title }
+                CardItem { badge: None, thumb: al.thumb.as_deref(), title: &al.title, subtitle: &subs[i], seed: &al.title }
             },
             |i, r| {
                 if r.clicked() {
@@ -180,7 +180,7 @@ pub fn artist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
                 similar.len(),
                 true,
                 "artist-similar",
-                |i| CardItem { thumb: similar[i].thumb.as_deref(), title: &similar[i].title, subtitle: "Artist", seed: &similar[i].title },
+                |i| CardItem { badge: None, thumb: similar[i].thumb.as_deref(), title: &similar[i].title, subtitle: "Artist", seed: &similar[i].title },
                 |i, r| {
                     if r.clicked() {
                         open_artist = Some(similar[i].id);
@@ -359,7 +359,7 @@ pub fn genre_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, genre: &Arc<str>) {
         "genre-albums",
         |i| {
             let a = &lib.albums[albums[i]];
-            CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
+            CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
         },
         |i, r| {
             if r.clicked() {
@@ -398,7 +398,7 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str) {
             "home-recent",
             |i| {
                 let a = &lib.albums[recent[i]];
-                CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
+                CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
             },
             |i, r| {
                 if r.clicked() {
@@ -421,7 +421,7 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str) {
                 |i| {
                     let m = &mixes[i];
                     let first = lib.track(m.ids[0]);
-                    CardItem { thumb: first.and_then(|t| t.thumb.as_deref()), title: &m.title, subtitle: &subs[i], seed: &m.title }
+                    CardItem { badge: None, thumb: first.and_then(|t| t.thumb.as_deref()), title: &m.title, subtitle: &subs[i], seed: &m.title }
                 },
                 |i, r| {
                     if r.clicked() {
@@ -441,7 +441,7 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str) {
                 "home-playlists",
                 |i| {
                     let p = &lib.playlists[i];
-                    CardItem { thumb: p.composite.as_deref(), title: &p.title, subtitle: "Playlist", seed: &p.title }
+                    CardItem { badge: None, thumb: p.composite.as_deref(), title: &p.title, subtitle: "Playlist", seed: &p.title }
                 },
                 |i, r| {
                     if r.clicked() {
@@ -469,7 +469,7 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str) {
                 "home-artists",
                 |i| {
                     let a = &lib.artists[top[i]];
-                    CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: "Artist", seed: &a.title }
+                    CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: "Artist", seed: &a.title }
                 },
                 |i, r| {
                     if r.clicked() {

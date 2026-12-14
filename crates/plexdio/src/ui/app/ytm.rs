@@ -364,12 +364,40 @@ impl PlexdioApp {
                     self.ytm_request(yview::tab_key(tab), false);
                 }
             }
+            Route::Playlists if self.ytm.signed_in() => {
+                // The account's playlists join the Plex ones.
+                self.ytm_request(yview::LIB_PLAYLISTS, false);
+                self.ytm_request(yview::LIKED_SONGS, false);
+            }
             r => {
                 if let Some(key) = self.ytm_detail_key(&r) {
                     self.ytm_request(&key, false);
                 }
             }
         }
+    }
+
+    /// The signed-in account's YouTube playlists for the Playlists page: Liked songs, then the
+    /// library's playlists (as far as they have been fetched).
+    pub(super) fn ytm_library_playlists(&self) -> Vec<crate::library_model::Id> {
+        let (Some(lib), true) = (self.library.as_ref(), self.ytm.enabled() && self.ytm.signed_in()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let liked = crate::ytm::catalog::raw_id(crate::ytm::catalog::LIKED);
+        if lib.playlist(liked).is_some() {
+            out.push(liked);
+        }
+        if let Some(PageState::Ready(v)) = self.ytm.pages.get(yview::LIB_PLAYLISTS) {
+            for e in v.sections.iter().flat_map(|s| s.entries.iter()) {
+                if let crate::ytm::catalog::Entry::Playlist(id) = e {
+                    if !out.contains(id) {
+                        out.push(*id);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The page key behind a YouTube album/artist/playlist route.

@@ -237,6 +237,9 @@ pub struct ViewCtx<'a> {
     pub cached: &'a std::collections::HashSet<Id>,
     /// Touch layout state; `None` in the desktop layout.
     pub touch: Option<&'a mut TouchView>,
+    /// YouTube Music playlists of the signed-in account, listed after the Plex ones on the
+    /// Playlists page (empty while YouTube Music is off).
+    pub yt_playlists: &'a [Id],
 }
 
 /// What the touch layout's views share with the shell.
@@ -995,6 +998,8 @@ pub fn track_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id, ids: &[Id], row:
 
 #[derive(Clone, Copy)]
 pub struct CardItem<'a> {
+    /// A small label over the art's corner ("YouTube" on YouTube Music playlists).
+    pub badge: Option<&'a str>,
     pub thumb: Option<&'a str>,
     pub title: &'a str,
     pub subtitle: &'a str,
@@ -1013,6 +1018,12 @@ pub fn card(ui: &mut egui::Ui, art: &mut ArtCache, item: CardItem, round: bool, 
     let pad = 12.0;
     let art_rect = Rect::from_min_size(rect.min + egui::vec2(pad, pad), egui::vec2(width - 2.0 * pad, width - 2.0 * pad));
     art.paint(ui, art_rect, item.thumb, item.seed, if round { Shape::Circle } else { Shape::Rounded(theme::RADIUS_U8) });
+    if let Some(badge) = item.badge {
+        let galley = ui.painter().layout_no_wrap(badge.to_string(), FontId::proportional(11.0), theme::TEXT);
+        let chip = Rect::from_min_size(art_rect.min + egui::vec2(6.0, 6.0), galley.size() + egui::vec2(10.0, 4.0));
+        ui.painter().rect(chip, 0.0, theme::SIDEBAR, egui::Stroke::new(1.0, theme::LINE_2), egui::StrokeKind::Inside);
+        ui.painter().galley(chip.min + egui::vec2(5.0, 2.0), galley, theme::TEXT);
+    }
     let tx = rect.left() + pad;
     let ty = art_rect.bottom() + 16.0;
     let align = if round { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };

@@ -381,7 +381,7 @@ pub fn search_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut SearchState
                     "search-artists",
                     |i| {
                         let a = &lib.artists[results.artists[i]];
-                        CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: a.genre.as_deref().unwrap_or("Artist"), seed: &a.title }
+                        CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: a.genre.as_deref().unwrap_or("Artist"), seed: &a.title }
                     },
                     |i, r| {
                         if section_marked(Hit::Artist(results.artists[i])) {
@@ -407,7 +407,7 @@ pub fn search_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut SearchState
                     "search-albums",
                     |i| {
                         let a = &lib.albums[results.albums[i]];
-                        CardItem { thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
+                        CardItem { badge: None, thumb: a.thumb.as_deref(), title: &a.title, subtitle: &a.artist, seed: &a.title }
                     },
                     |i, r| {
                         if section_marked(Hit::Album(results.albums[i])) {
@@ -434,7 +434,7 @@ pub fn search_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut SearchState
                     "search-playlists",
                     |i| {
                         let p = &lib.playlists[results.playlists[i]];
-                        CardItem { thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
+                        CardItem { badge: None, thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
                     },
                     |i, r| {
                         if section_marked(Hit::Playlist(results.playlists[i])) {

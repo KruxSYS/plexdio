@@ -342,6 +342,7 @@ impl Card {
 
     fn item(&self) -> CardItem<'_> {
         CardItem {
+            badge: None,
             thumb: self.thumb.as_deref(),
             title: &self.title,
             subtitle: &self.subtitle,
