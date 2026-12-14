@@ -509,6 +509,9 @@ impl CatalogDb {
             let _ = std::fs::create_dir_all(dir);
         }
         let conn = Connection::open(path)?;
+        // Wait for another connection's write instead of failing (and, in `clear`, silently
+        // leaving the rows): like the library database.
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL);
@@ -587,9 +590,10 @@ impl CatalogDb {
     }
 
     pub fn clear(&self) {
-        let _ = self
-            .conn
-            .execute_batch("DELETE FROM pages; DELETE FROM songs;");
+        if let Err(e) = self.conn.execute_batch("BEGIN IMMEDIATE; DELETE FROM pages; DELETE FROM songs; COMMIT;") {
+            log::warn!("could not clear the YouTube page cache: {e}");
+            let _ = self.conn.execute_batch("ROLLBACK;");
+        }
     }
 }
 

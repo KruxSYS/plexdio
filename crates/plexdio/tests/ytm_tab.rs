@@ -516,6 +516,10 @@ fn clearing_the_cache_wipes_youtube_pages_covers_and_catalog() {
         "the page was cached"
     );
 
+    // Clear is pressed in Settings. (On a YouTube page, the page shown would be fetched again
+    // right away and cached anew, which is fine but not what this test is about.)
+    h.app.navigate(Route::Settings);
+    h.frame();
     h.app.clear_library_cache();
     assert!(h.app.ytm.pages.is_empty());
     assert!(h.app.library.as_ref().unwrap().ext.tracks.is_empty());
