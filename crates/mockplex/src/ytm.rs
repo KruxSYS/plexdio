@@ -1,7 +1,7 @@
 //! Mock YouTube Music (InnerTube) for Plexdio's opt-in YouTube Music tab.
 //!
-//! Answers the few InnerTube calls Plexdio makes (`/youtubei/v1/{browse,search,player}` and
-//! `/youtubei/v1/account/account_menu`) with a small synthetic catalogue in the same response
+//! Answers the few InnerTube calls Plexdio makes (`/youtubei/v1/{browse,search,player,visitor_id}`
+//! and `/youtubei/v1/account/account_menu`) with a small synthetic catalogue in the same response
 //! shapes the real service sent in December 2026 (see the trimmed live samples in
 //! `crates/plexdio/tests/fixtures/ytm/`). Point Plexdio at it with `--ytm-url http://HOST:PORT`:
 //! that one base replaces both `music.youtube.com` and `www.youtube.com`.
@@ -127,6 +127,7 @@ pub fn route(st: &mut State, path: &str, body: &[u8], headers: &HashMap<String, 
                 ["search"] => search(&base, &req, signed_in),
                 ["player"] => return Some(player(st, &base, &req, headers)),
                 ["account", "account_menu"] => account_menu(signed_in),
+                ["visitor_id"] => Some(json!({})),
                 _ => return Some(status(404)),
             };
             Some(match resp {
