@@ -115,3 +115,13 @@ pub fn stop_playback() {
 pub fn move_task_to_back() {
     with_activity("moveTaskToBack", |env, act| env.call_method(act, "moveToBack", "()V", &[]).map(|_| ()));
 }
+
+/// Open the YouTube Music sign-in activity.
+pub fn start_ytm_login() -> bool {
+    with_activity("startYtLogin", |env, act| env.call_method(act, "startYtLogin", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+/// Forget the sign-in WebView's cookies.
+pub fn clear_ytm_login() {
+    let _ = with_activity("clearYtLogin", |env, act| env.call_method(act, "clearYtLogin", "()V", &[]).map(|_| ()));
+}

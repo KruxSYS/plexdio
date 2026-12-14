@@ -40,6 +40,7 @@ mod ride;
 mod touch;
 pub use touch::platform_back;
 mod updates;
+pub mod ytm;
 
 pub const TOKEN_NAME: &str = "plex-token";
 /// Client size of the mini-player window (logical points).
@@ -56,6 +57,9 @@ pub struct LaunchOptions {
     pub update_url: Option<String>,
     /// Desktop or touch shell (`--touch`, `PLEXDIO_TOUCH=1`; always touch on Android).
     pub layout: super::layout::LayoutMode,
+    /// YouTube Music base URL instead of music.youtube.com / www.youtube.com (`--ytm-url`,
+    /// `PLEXDIO_YTM_URL`; mockplex).
+    pub ytm_url: Option<String>,
 }
 
 impl LaunchOptions {
@@ -65,6 +69,7 @@ impl LaunchOptions {
             no_browser: std::env::var_os("PLEXDIO_NO_BROWSER").is_some(),
             update_url: std::env::var("PLEXDIO_UPDATE_URL").ok().filter(|s| !s.is_empty()),
             layout: super::layout::LayoutMode::Desktop,
+            ytm_url: std::env::var("PLEXDIO_YTM_URL").ok().filter(|s| !s.is_empty()),
         };
         let args: Vec<String> = args.into_iter().collect();
         o.layout = super::layout::LayoutMode::select(
@@ -78,6 +83,7 @@ impl LaunchOptions {
                 "--plex-tv-url" => o.plex_tv_url = it.next(),
                 "--no-browser" => o.no_browser = true,
                 "--update-url" => o.update_url = it.next(),
+                "--ytm-url" => o.ytm_url = it.next(),
                 s if s.starts_with("--plex-tv-url=") => o.plex_tv_url = Some(s["--plex-tv-url=".len()..].to_string()),
                 s if s.starts_with("--update-url=") => o.update_url = Some(s["--update-url=".len()..].to_string()),
                 _ => {}
@@ -116,6 +122,10 @@ pub enum Msg {
     UpdateChecked(bool, Result<crate::update::check::CheckOutcome, String>),
     /// An update was downloaded and verified (or failed).
     UpdateApplied(Result<updates::Applied, String>),
+    /// A result from the YouTube Music worker.
+    Ytm(crate::ytm::service::Response),
+    /// A pasted YouTube cookie was checked (attempt, cookie, account name).
+    YtmSignedIn(u64, String, Result<String, crate::ytm::YtError>),
 }
 
 /// Lyrics panel content for one track.
@@ -435,10 +445,13 @@ pub struct PlexdioApp {
     updates: updates::UpdateState,
     /// Touch shell state (sheets, menus, edit mode); unused in the desktop layout.
     touch: touch::TouchState,
+    /// YouTube Music (off unless turned on in Settings).
+    pub ytm: ytm::YtState,
 }
 
 impl PlexdioApp {
     pub fn new(ctx: &egui::Context, config: Config, opts: LaunchOptions, store: Arc<dyn SecretStore>) -> Self {
+        let opts_ytm_url = opts.ytm_url.clone();
         let library_prefs = config.library.clone();
         // Zoom is ours (saved, limited, kept at 100 % in the mini-player), not egui's built-in.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -567,7 +580,11 @@ impl PlexdioApp {
             last_window_size: None,
             updates,
             touch: touch::TouchState::default(),
+            ytm: ytm::YtState::new(opts_ytm_url.as_deref()),
         };
+        if app.config.ytm_enabled {
+            app.ytm_attach();
+        }
         app.after_update_check();
         app.token = app.store.get();
         if app.token.is_some() {
@@ -1410,6 +1427,8 @@ impl PlexdioApp {
             Msg::CastPlayers(r) => self.cast_players = Some(r),
             Msg::UpdateChecked(manual, r) => self.on_update_checked(manual, r),
             Msg::UpdateApplied(r) => self.on_update_applied(r),
+            Msg::Ytm(r) => self.ytm_handle(r),
+            Msg::YtmSignedIn(attempt, cookie, res) => self.ytm_signed_in(attempt, cookie, res),
             Msg::Download(gen, ev) => {
                 if gen == self.library_gen {
                     self.download_event(ev);
@@ -2758,6 +2777,7 @@ impl PlexdioApp {
 
     /// The open dialog, if any, drawn as a modal over the window.
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.ytm_sign_in_dialog(ctx);
         let Some(mut dialog) = self.dialog.take() else { return };
         enum Out {
             Keep,
@@ -3540,7 +3560,8 @@ impl PlexdioApp {
             ui.horizontal_top(|ui| {
                 // The message wraps in the width left of the actions, so a long error stays
                 // readable and the close button stays on screen.
-                let actions = if self.offline { 120.0 } else { 32.0 };
+                let ytm_expired = text == ytm::EXPIRED_TEXT;
+                let actions = if self.offline || ytm_expired { 120.0 } else { 32.0 };
                 let width = (ui.available_width() - actions).max(120.0);
                 ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_max_width(width);
@@ -3548,6 +3569,9 @@ impl PlexdioApp {
                 });
                 if self.offline && theme::link(ui, "Reconnect").clicked() {
                     self.reconnect();
+                }
+                if ytm_expired && theme::link(ui, "Sign in again").clicked() {
+                    self.ytm_open_sign_in(false);
                 }
                 if icons::button(ui, Icon::Close, 16.0, false).clicked() {
                     self.banner = None;
@@ -3750,6 +3774,7 @@ impl PlexdioApp {
                         settings_card(&mut cols[0], "Discord", |ui| self.settings_discord(ui, &mut changed));
                     }
                     settings_card(&mut cols[1], "Downloads", |ui| self.settings_downloads(ui, &mut changed));
+                    settings_card(&mut cols[1], "YouTube Music", |ui| self.settings_ytm(ui));
                     settings_card(&mut cols[1], "Storage", |ui| self.settings_storage(ui, &mut changed));
                     settings_card(&mut cols[1], "Account", |ui| self.settings_account(ui));
                     let about = settings_card(&mut cols[1], "About", |ui| self.settings_about(ui));
@@ -3768,6 +3793,7 @@ impl PlexdioApp {
                     settings_card(ui, "Discord", |ui| self.settings_discord(ui, &mut changed));
                 }
                 settings_card(ui, "Downloads", |ui| self.settings_downloads(ui, &mut changed));
+                settings_card(ui, "YouTube Music", |ui| self.settings_ytm(ui));
                 settings_card(ui, "Storage", |ui| self.settings_storage(ui, &mut changed));
                 settings_card(ui, "Account", |ui| self.settings_account(ui));
                 let about = settings_card(ui, "About", |ui| self.settings_about(ui));
@@ -4636,6 +4662,7 @@ impl UiApp for PlexdioApp {
         }
         self.poll_radio();
         self.poll_similar();
+        self.ytm_poll();
         if self.similar_job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }

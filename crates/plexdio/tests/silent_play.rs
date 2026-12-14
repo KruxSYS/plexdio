@@ -54,7 +54,7 @@ fn signed_in(config: Config, tag: &str) -> (Harness, MockServer) {
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("PLEXDIO_HOME", &home);
     let mock = MockServer::start(MockConfig { verbose: false, ..MockConfig::default() }).unwrap();
-    let opts = LaunchOptions { plex_tv_url: Some(mock.url.clone()), no_browser: true, update_url: None, layout: LayoutMode::Desktop };
+    let opts = LaunchOptions { plex_tv_url: Some(mock.url.clone()), no_browser: true, update_url: None, layout: LayoutMode::Desktop, ytm_url: None };
     let ctx = egui::Context::default();
     let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
     let app = PlexdioApp::new(&ctx, config, opts, store);

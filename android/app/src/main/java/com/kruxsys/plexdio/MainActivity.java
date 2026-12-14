@@ -161,6 +161,22 @@ public class MainActivity extends NativeActivity {
 
     // ---- Called from Rust (platform/android/jni_call.rs) ----
 
+    /** Opens the YouTube Music sign-in (YtLoginActivity). */
+    public boolean startYtLogin() {
+        try {
+            startActivity(new Intent(this, YtLoginActivity.class));
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w(TAG, "cannot open the YouTube sign-in", e);
+            return false;
+        }
+    }
+
+    /** Signed out of YouTube Music in the app: forget the WebView's session too. */
+    public void clearYtLogin() {
+        YtLoginActivity.clearCookies();
+    }
+
     /** Opens a link in the browser. */
     public boolean openUrl(String url) {
         try {

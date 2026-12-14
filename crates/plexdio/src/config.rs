@@ -219,6 +219,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_config_from_before_youtube_music_loads_with_it_off() {
+        // A 0.2.5 config file: every field it had, and no `ytm_enabled`.
+        let mut old = serde_json::to_value(Config { volume: 0.5, ..Config::default() }).unwrap();
+        old.as_object_mut().unwrap().remove("ytm_enabled");
+        let c: Config = serde_json::from_value(old).unwrap();
+        assert!(!c.ytm_enabled);
+        assert_eq!(c.volume, 0.5, "the rest of the file still loads");
+        assert!(!Config::default().ytm_enabled, "off by default");
+        let on = Config { ytm_enabled: true, ..Config::default() };
+        let back: Config = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.ytm_enabled);
+    }
+
+    #[test]
     fn partial_json_fills_defaults_and_sanitizes() {
         let mut c: Config = serde_json::from_str(r#"{"volume": 3.0, "crossfade_secs": 40}"#).unwrap();
         c.sanitize();

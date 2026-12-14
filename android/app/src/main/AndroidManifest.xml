@@ -34,6 +34,12 @@
             </intent-filter>
         </activity>
 
+        <!-- YouTube Music sign-in: Google's sign-in page in a WebView (see YtLoginActivity). -->
+        <activity
+            android:name=".YtLoginActivity"
+            android:exported="false"
+            android:label="YouTube Music" />
+
         <!-- The media session and its notification; started when playback starts. -->
         <service
             android:name=".PlaybackService"

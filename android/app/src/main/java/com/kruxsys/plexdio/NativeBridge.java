@@ -17,6 +17,9 @@ final class NativeBridge {
     /** The Back button or gesture. */
     static native void onBack();
 
+    /** YouTube Music sign-in finished in YtLoginActivity: the music.youtube.com cookie. */
+    static native void onYtCookie(String cookie);
+
     /** The activity is being destroyed: the native UI must quit now (see MainActivity.onDestroy). */
     static native void onDestroying();
 }

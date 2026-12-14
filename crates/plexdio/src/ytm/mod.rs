@@ -19,6 +19,7 @@ pub mod catalog;
 pub mod client;
 pub mod matcher;
 pub mod parse;
+pub mod service;
 pub mod stream;
 
 use serde::{Deserialize, Serialize};

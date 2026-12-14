@@ -132,6 +132,36 @@ pub const fn default_output_label(os: Os) -> &'static str {
 /// taken by the app on its next frame.
 static SHOW_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Open the in-app YouTube Music sign-in (Android's WebView). `false` where there is none.
+pub fn start_ytm_login() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::start_ytm_login()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Forget the in-app sign-in's own session (Android's WebView cookies).
+pub fn clear_ytm_login() {
+    #[cfg(target_os = "android")]
+    android::clear_ytm_login();
+}
+
+/// A cookie the in-app sign-in captured, once.
+pub fn take_ytm_cookie() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        android::take_ytm_cookie()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 /// Ask the running app to show and focus its window, and wake its event loop.
 pub fn request_show() {
     SHOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
