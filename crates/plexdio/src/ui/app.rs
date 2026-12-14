@@ -2765,6 +2765,17 @@ impl PlexdioApp {
         self.queue_playlist_op(PlaylistOp::Move { playlist: pl, item, after });
     }
 
+    /// Create a Plex playlist holding `ids` ("New playlist"). YouTube songs: matched ones go in
+    /// as Plex tracks, the rest into the new playlist's overlay once the server created it.
+    pub fn create_playlist(&mut self, title: String, ids: Vec<Id>, open: bool) {
+        if !self.can_edit_playlists() {
+            return;
+        }
+        let (ids, yt) = self.split_for_playlist(&ids);
+        self.pending_overlay = (!yt.is_empty()).then_some(yt);
+        self.queue_playlist_op(PlaylistOp::Create { title, ids, open });
+    }
+
     fn rename_playlist(&mut self, pl: Id, title: String) {
         let title = title.trim().to_string();
         let Some(p) = self.can_edit_playlist(pl) else { return };
@@ -2961,15 +2972,7 @@ impl PlexdioApp {
         match out {
             Out::Keep => self.dialog = Some(dialog),
             Out::Close => {}
-            Out::Create(title, ids, open) => {
-                if self.can_edit_playlists() {
-                    // YouTube songs: matched ones go in as Plex tracks, the rest into the new
-                    // playlist's overlay once the server has created it.
-                    let (ids, yt) = self.split_for_playlist(&ids);
-                    self.pending_overlay = (!yt.is_empty()).then_some(yt);
-                    self.queue_playlist_op(PlaylistOp::Create { title, ids, open });
-                }
-            }
+            Out::Create(title, ids, open) => self.create_playlist(title, ids, open),
             Out::Rename(pl, title) => self.rename_playlist(pl, title),
             Out::Delete(pl) => self.delete_playlist(pl),
             Out::Add(pl, ids, skip) => self.add_to_playlist(pl, ids, Some(skip)),
