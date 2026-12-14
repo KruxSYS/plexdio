@@ -186,6 +186,9 @@ Sound Scope:
   Discord, zoom, visualiser, downloads, image and audio cache sizes with usage and clear
   buttons, account/sign-out, and **About** (version and build, links to the project page and
   the source). Two columns on wide windows, one on narrow ones.
+- **YouTube Music (optional, off by default)**: a tab next to your library, drawn in Plexdio's
+  own layout. Its songs play in the same queue as Plex songs and can be added to Plex playlists.
+  See [YouTube Music](#youtube-music-optional).
 - **Look**: the KruxSYS style, with dark navy panels, thin blue-grey lines, a cyan accent and
   square corners. [docs/brand.md](docs/brand.md) lists every colour, where it comes from and
   the contrast checks; `tools/make_icons.py` renders the icons from
@@ -429,6 +432,36 @@ from the desktop build with `--touch` at phone sizes (the Android emulator runs 
   under 56 dp. Android always uses this layout; `--touch` or `PLEXDIO_TOUCH=1` on the desktop does
   the same for development and these screenshots.
 
+## YouTube Music (optional)
+
+Settings → **YouTube Music** adds a YouTube Music tab: Home, liked Songs, Albums, Artists,
+Playlists and search, all in Plexdio's own widgets. Its albums, artists and playlists open in the
+usual pages. **Off by default**, and with it off Plexdio makes no request to YouTube at all.
+
+- **Sign-in**: there is no app sign-in for YouTube Music, so Plexdio reuses your browser's session.
+  On Windows and Linux you paste the request headers, the cookie or a "Copy as cURL" from a
+  music.youtube.com tab. On Android, Google's sign-in page opens in the app, with paste as the
+  fallback. The cookie goes in the same secure store as the Plex token and is never logged.
+  When it expires, a banner offers to sign in again.
+- **Playback**: songs are resolved when they start, through a small table of YouTube clients that
+  hand out plain AAC streams (no JavaScript engine, no new dependencies), with yt-dlp as a fallback
+  if it is on your PATH (desktop). They use the normal audio and artwork caches and their settings.
+- **Playlists**: a YouTube song added to a Plex playlist goes in as the matching Plex track when
+  there surely is one; otherwise it is kept on this device (`playlist_overlay.json`) and shown in
+  the playlist with a **YouTube** label. Your YouTube playlists are listed (read-only) on the
+  Playlists page.
+- **Limits**: no offline downloads, ratings, radio, lyrics, or reporting to Plex for YouTube songs.
+
+**Not verified:** a live Google sign-in and live streaming with a real account. Only anonymous use
+was tried against the real service (pages, search, and a song resolved, downloaded and decoded);
+everything else was tested against `mockplex`'s YouTube Music mock. The full guide, cache paths,
+the overlay file and what to update when YouTube changes its streams:
+[docs/youtube-music.md](docs/youtube-music.md).
+
+| YouTube Music tab | A Plex playlist with a YouTube song |
+|---|---|
+| ![YouTube Music tab](docs/youtube-music.png) | ![Merged playlist](docs/youtube-music-playlist.png) |
+
 ## Status
 
 **In development.** Tested against **mockplex**, the mock Plex server in this repository, on
@@ -457,6 +490,7 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Ride (analysis, AI beats, maps, steering, scores, carry-on, settings) | ✅ unit tests on synthetic drums, preview tool on real songs, Linux build + Windows 11 VM against the mock (60 fps; Beat This! ~2 % of song length) |
 | Now playing visualiser (9 looks, full screen, pause fade) | ✅ unit tests, preview tool, Linux build, Windows 11 VM full screen (~26 fps, ~24 % of a core) |
 | Discord Rich Presence protocol | ✅ test against a fake Discord socket; Wine (no Discord → retries quietly) |
+| YouTube Music (tab, sign-in, mixed queue, playlist overlay, cache) | ✅ against mockplex's InnerTube mock (Linux build, headless tests); anonymous search + stream against real YouTube. ⚠️ Live Google sign-in and real-account streaming not verified |
 | Themed title bar, mini-player, settings layout, KruxSYS look | ✅ Wine screenshots; Windows 11 VM (every page, tray and taskbar icons on light and dark taskbars, exe version info) |
 | Off-screen window rescue (display change, sleep) | ✅ unit tests + Windows 11 VM (window pushed to 5000,5000 came back in 3 s) |
 | Settings persistence, tray, media keys, shortcuts | ✅ Wine |

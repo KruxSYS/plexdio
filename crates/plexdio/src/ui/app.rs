@@ -3370,6 +3370,11 @@ impl PlexdioApp {
             return;
         }
         self.lyrics_line = None;
+        // Lyrics come from the Plex server; a YouTube Music song has none there.
+        if crate::ytm::catalog::is_yt(id) {
+            self.lyrics = Some((id, LyricsState::Missing));
+            return;
+        }
         let now = crate::logging::unix_now();
         let cached = self.db_path.as_ref().and_then(|p| LibraryDb::open(p).ok()).and_then(|db| db.lyrics(id).ok().flatten());
         match cached {

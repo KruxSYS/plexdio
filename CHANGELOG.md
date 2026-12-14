@@ -10,6 +10,27 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+### Added
+
+- **YouTube Music, optional and off by default** (Settings → YouTube Music). A YouTube Music tab
+  with Home, liked songs, albums, artists, playlists and search, in Plexdio's own library layout.
+  YouTube songs play in the same queue as Plex songs, through the same audio and artwork caches.
+  Sign in by pasting your browser's music.youtube.com headers, cookie or "Copy as cURL" (desktop),
+  or with Google's sign-in page in the app (Android). The sign-in is kept in the secure store,
+  never logged, and an expired one asks to be renewed.
+- **YouTube songs in Plex playlists.** Adding one to a Plex playlist adds the matching Plex track
+  when there surely is one; otherwise the song is kept on this device and shown in the playlist,
+  labelled YouTube. YouTube playlists are listed on the Playlists page.
+- See [docs/youtube-music.md](docs/youtube-music.md). A live sign-in with a real Google account
+  has not been tested yet.
+
+### Fixed
+
+- **Touch layout:** a banner no longer widens the page and pushes two-column grids off the screen.
+  The action sheet closes after choosing a playlist from its *Add to playlist* submenu. *Track info*
+  fits the screen.
+- Artist pages say "1 album", not "1 albums".
+
 ## [0.2.5] - 2026-12-11
 
 Steady covers in big windows, and flicks that coast on Android.
