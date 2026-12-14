@@ -45,6 +45,13 @@ pub fn video_id(t: &Track) -> Option<&str> {
     t.part_key.as_deref()?.strip_prefix(PART_PREFIX)
 }
 
+/// The audio source of a YouTube track: resolved when opened, cached as `<id>_yt-<videoId>.m4a`
+/// (the leading id lets the cache index show it as cached, like Plex tracks).
+pub fn source(t: &Track) -> Option<crate::audio::source::SourceSpec> {
+    let vid = video_id(t)?;
+    Some(crate::audio::source::SourceSpec::YouTube { video_id: vid.to_string(), key: format!("{}_yt-{vid}.m4a", t.id) })
+}
+
 /// One entry of a YouTube page, as the UI shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {

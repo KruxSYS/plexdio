@@ -472,7 +472,7 @@ impl PlexdioApp {
                 let src: Box<dyn MediaSource> = match &source {
                     SourceSpec::Local(p) => Box::new(std::fs::File::open(p).map_err(|e| format!("open {}: {e}", p.display()))?),
                     // A second reader on the player's own download (or the cached file).
-                    SourceSpec::Http { .. } => cache.open(&http, &source)?,
+                    SourceSpec::Http { .. } | SourceSpec::YouTube { .. } => cache.open(&http, &source)?,
                 };
                 Ok((src, ext))
             }),

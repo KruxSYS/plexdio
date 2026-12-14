@@ -99,6 +99,9 @@ pub struct LibraryModel {
     /// Genre -> number of albums, sorted by name.
     pub genres: Vec<(Arc<str>, usize)>,
     pub last_sync_at: Option<i64>,
+    /// YouTube Music songs, albums, artists and playlists (negative ids), when that is on. Kept
+    /// apart from the Plex vectors above, which the Library tab, mixes and search index read.
+    pub ext: crate::ytm::catalog::ExtCatalog,
 }
 
 #[derive(Default)]
@@ -327,25 +330,44 @@ impl LibraryModel {
     }
 
     pub fn track(&self, id: Id) -> Option<&Track> {
+        if id < 0 {
+            return self.ext.tracks.get(&id);
+        }
         self.track_idx.get(&id).map(|&i| &self.tracks[i])
     }
     pub fn album(&self, id: Id) -> Option<&Album> {
+        if id < 0 {
+            return self.ext.albums.get(&id);
+        }
         self.album_idx.get(&id).map(|&i| &self.albums[i])
     }
     pub fn artist(&self, id: Id) -> Option<&Artist> {
+        if id < 0 {
+            return self.ext.artists.get(&id);
+        }
         self.artist_idx.get(&id).map(|&i| &self.artists[i])
     }
     pub fn playlist(&self, id: Id) -> Option<&Playlist> {
+        if id < 0 {
+            return self.ext.playlists.get(&id);
+        }
         self.playlists.iter().find(|p| p.id == id)
     }
 
     /// Tracks of an album in play order.
     pub fn album_track_ids(&self, album_id: Id) -> Vec<Id> {
+        if album_id < 0 {
+            return self.ext.album_tracks.get(&album_id).cloned().unwrap_or_default();
+        }
         self.album_tracks.get(&album_id).map(|v| v.iter().map(|&i| self.tracks[i].id).collect()).unwrap_or_default()
     }
 
     /// All tracks of an artist, album by album (newest album first).
     pub fn artist_track_ids(&self, artist_id: Id) -> Vec<Id> {
+        if artist_id < 0 {
+            // YouTube artist pages list top songs, not whole discographies.
+            return self.ext.artist_songs.get(&artist_id).cloned().unwrap_or_default();
+        }
         let mut out = Vec::new();
         for &ai in self.artist_albums.get(&artist_id).map(Vec::as_slice).unwrap_or(&[]) {
             out.extend(self.album_track_ids(self.albums[ai].id));

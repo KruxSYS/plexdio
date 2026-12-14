@@ -94,6 +94,9 @@ pub struct Config {
     /// A newer release that check found, so the banner survives a restart (the next check is a
     /// day later). Dropped once it is no longer newer than the running version.
     pub pending_update: Option<crate::update::PendingUpdate>,
+    /// YouTube Music tab (Settings → YouTube Music). Off by default: with it off there is no tab,
+    /// no badges and no request to YouTube.
+    pub ytm_enabled: bool,
 }
 
 impl Default for Config {
@@ -138,6 +141,7 @@ impl Default for Config {
             last_update_check: None,
             last_update_result: None,
             pending_update: None,
+            ytm_enabled: false,
         }
     }
 }

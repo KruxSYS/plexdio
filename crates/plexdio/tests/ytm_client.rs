@@ -115,3 +115,32 @@ fn live_search_and_resolve() {
     let resp = agent.get(&r.url).header("User-Agent", r.user_agent).header("Range", "bytes=0-65535").call().unwrap();
     assert_eq!(resp.status().as_u16(), 206);
 }
+
+/// Real YouTube through the audio cache: resolve, download the whole song in ranges, decode it.
+#[test]
+#[ignore = "needs the internet; run with --ignored"]
+fn live_song_downloads_through_the_cache_quickly() {
+    use plexdio::audio::source::{AudioCache, SourceSpec};
+    use std::io::Read;
+    let client = std::sync::Arc::new(YtClient::new(Endpoints::live(), None));
+    let page = client.search("daft punk harder better faster stronger", Some("EgWKAQIIAWoMEA4QChADEAQQCRAF")).unwrap();
+    let song = page.songs().next().expect("a song").clone();
+    let dir = std::env::temp_dir().join(format!("plexdio-live-yt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = AudioCache::new(dir.clone(), 1 << 30, true);
+    cache.set_resolver(Some(std::sync::Arc::new(stream::Resolver(client))));
+    let started = std::time::Instant::now();
+    let spec = SourceSpec::YouTube { video_id: song.video_id.clone(), key: format!("-1_yt-{}.m4a", song.video_id) };
+    let mut src = cache.open(&plexdio::plex::Http::new(plexdio::plex::ClientInfo::new("live")), &spec).unwrap();
+    let mut all = Vec::new();
+    src.read_to_end(&mut all).unwrap();
+    let took = started.elapsed();
+    eprintln!("{} – {}: {} bytes in {:.1} s", song.title, song.artist_line(), all.len(), took.as_secs_f32());
+    assert!(all.len() > 1_000_000);
+    assert!(took.as_secs() < 30, "ranges avoid the ~2x realtime throttle");
+    let dec = plexdio::audio::decode::TrackDecoder::open(Box::new(std::io::Cursor::new(all)), Some("m4a"), 44_100).unwrap();
+    let secs = dec.total_frames().unwrap_or(0) / dec.sample_rate().max(1) as u64;
+    eprintln!("decodes: {secs} s at {} Hz", dec.sample_rate());
+    assert!(secs > 60);
+    let _ = std::fs::remove_dir_all(dir);
+}

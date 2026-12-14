@@ -56,6 +56,7 @@ impl TrackSpec {
             // The server transcoder always produces MP3; direct streams keep their part extension.
             SourceSpec::Http { url, .. } if url.contains("/transcode/") => Some("mp3"),
             SourceSpec::Http { key, .. } => key.rsplit_once('.').map(|(_, ext)| ext),
+            SourceSpec::YouTube { .. } => Some("m4a"),
         }
     }
 
@@ -276,7 +277,11 @@ fn open_decoder(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32) ->
         let seen = seen.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
         let from = match origin {
             Origin::Local => "local file",
-            Origin::CacheHit => if spec.source.is_transcode() { "transcode, cache hit" } else { "direct, cache hit" },
+            Origin::CacheHit => match source_kind(&spec.source) {
+                "transcode" => "transcode, cache hit",
+                "youtube" => "youtube, cache hit",
+                _ => "direct, cache hit",
+            },
             Origin::Stream => source_kind(&spec.source),
         };
         log::warn!(
@@ -1332,6 +1337,7 @@ fn source_kind(spec: &SourceSpec) -> &'static str {
         SourceSpec::Local(_) => "local",
         SourceSpec::Http { url, .. } if url.contains("/transcode/") => "transcode",
         SourceSpec::Http { .. } => "direct",
+        SourceSpec::YouTube { .. } => "youtube",
     }
 }
 
@@ -1865,6 +1871,7 @@ mod tests {
                 match &self.source {
                     SourceSpec::Http { url, .. } => url.clone(),
                     SourceSpec::Local(p) => p.display().to_string(),
+                    SourceSpec::YouTube { video_id, .. } => video_id.clone(),
                 }
             }
         }
@@ -2187,6 +2194,167 @@ mod tests {
                 let mut dec = TrackDecoder::open(Box::new(file), hint, 44_100).unwrap_or_else(|e| panic!("hint {hint:?}: {e}"));
                 assert!(!dec.next_block(1024).unwrap().is_empty(), "hint {hint:?} decodes");
             }
+        }
+    }
+
+    /// YouTube Music songs in the same queue as Plex ones, through the shared audio cache,
+    /// against mockplex's InnerTube mock.
+    mod youtube {
+        use super::*;
+        use crate::plex::http::Http;
+        use crate::ytm::client::{Endpoints, YtClient};
+        use mockplex::{MockConfig, MockServer, SERVER_TOKEN};
+        use std::sync::Arc;
+
+        fn temp_cache(tag: &str, max: u64, enabled: bool) -> (AudioCache, PathBuf) {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
+            let dir = std::env::temp_dir().join(format!("plexdio-yt-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            (AudioCache::new(dir.clone(), max, enabled), dir)
+        }
+
+        fn with_resolver(cache: &AudioCache, mock: &MockServer) {
+            let client = Arc::new(YtClient::new(Endpoints::single(&mock.url), None));
+            cache.set_resolver(Some(Arc::new(crate::ytm::stream::Resolver(client))));
+        }
+
+        fn core_with(cache: AudioCache) -> PlayerCore {
+            PlayerCore::new(Box::new(crate::audio::sink::CollectSink::new(44_100)), cache, Http::new(crate::plex::http::ClientInfo::new("t")), EngineConfig { normalization: false, ..Default::default() })
+        }
+
+        fn part(mock: &MockServer, title: &str, id: i64, file: &str) -> TrackSpec {
+            let ext = file.rsplit_once('.').map_or("bin", |(_, e)| e);
+            let url = format!("{}/library/parts/{id}/1/{file}?X-Plex-Token={SERVER_TOKEN}", mock.url);
+            TrackSpec { id, title: title.into(), source: SourceSpec::Http { url, key: format!("{id}.{ext}") }, ..spec("t02.flac", None) }
+        }
+
+        fn yt(title: &str, vid: &str) -> TrackSpec {
+            let id = crate::ytm::catalog::raw_id(vid);
+            TrackSpec { id, title: title.into(), source: SourceSpec::YouTube { video_id: vid.into(), key: format!("{id}_yt-{vid}.m4a") }, ..spec("t02.flac", None) }
+        }
+
+        /// Pump until idle; the titles that rendered audio, in order.
+        fn run(core: &mut PlayerCore) -> Vec<String> {
+            let mut played: Vec<String> = Vec::new();
+            let mut spins = 0;
+            while core.state == PlayState::Playing {
+                spins += 1;
+                assert!(spins < 80_000, "engine did not finish");
+                let before = core.collected().len();
+                let title = core.current.as_ref().map(|a| a.spec.title.clone());
+                core.pump();
+                if let Some(t) = title {
+                    if core.collected().len() > before && played.last() != Some(&t) {
+                        played.push(t);
+                    }
+                }
+            }
+            played
+        }
+
+        #[test]
+        fn a_mixed_queue_plays_plex_and_youtube_in_order() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            let (cache, dir) = temp_cache("mixed", 1 << 30, true);
+            with_resolver(&cache, &mock);
+            let mut core = core_with(cache.clone());
+            let queue = vec![part(&mock, "plex one", 30001, "gapless_a.flac"), yt("yt song", "ytMockSong1"), part(&mock, "plex two", 30002, "gapless_b.flac")];
+            core.handle(Command::PlayPlaylist(queue, 0));
+            assert_eq!(run(&mut core), ["plex one", "yt song", "plex two"], "{:?}", core.error);
+            assert!(core.error.is_none());
+            // Resolved once, downloaded with bounded ranges, and kept in the shared cache.
+            assert_eq!(mock.with_ytm(|y| y.player_calls["ytMockSong1"]), 1);
+            let id = crate::ytm::catalog::raw_id("ytMockSong1");
+            let file = dir.join(format!("{id}_yt-ytMockSong1_m4a.audio"));
+            assert!(file.is_file() && file.with_extension("done").is_file());
+            cache.scan();
+            assert!(cache.cached_ids().contains(&id), "the cache index knows the YouTube song");
+            // Played again: a cache hit, no new player call or stream request.
+            let streams = mock.with_ytm(|y| y.stream_calls["ytMockSong1"]);
+            core.handle(Command::PlayPlaylist(vec![yt("yt song", "ytMockSong1")], 0));
+            assert_eq!(run(&mut core), ["yt song"]);
+            assert_eq!(mock.with_ytm(|y| (y.player_calls["ytMockSong1"], y.stream_calls["ytMockSong1"])), (1, streams));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn an_unplayable_youtube_song_is_skipped_like_any_bad_track() {
+            if crate::ytm::stream::ytdlp::path().is_some() {
+                return; // yt-dlp would be tried as the fallback
+            }
+            let mut cfg = MockConfig::default();
+            cfg.ytm.bad_videos.insert("ytMockSong2".into());
+            let mock = MockServer::start(cfg).unwrap();
+            let (cache, dir) = temp_cache("skip", 1 << 30, true);
+            with_resolver(&cache, &mock);
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![yt("gone", "ytMockSong2"), part(&mock, "plex", 30003, "gapless_a.flac")], 0));
+            let mut spins = 0;
+            while core.current.as_ref().map(|a| a.spec.title.as_str()) != Some("plex") {
+                spins += 1;
+                assert!(spins < 50_000 && core.state == PlayState::Playing, "never reached the Plex song: {:?}", core.error);
+                core.pump();
+            }
+            let err = core.status().error.unwrap_or_default();
+            assert!(err.contains("Skipped “gone”"), "{err:?}");
+            assert_eq!(run(&mut core), ["plex"]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn an_expired_stream_url_is_resolved_again() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            mock.with_ytm(|y| y.forbidden_streams = 1);
+            let (cache, dir) = temp_cache("403", 1 << 30, true);
+            with_resolver(&cache, &mock);
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![yt("song", "ytMockSong3")], 0));
+            assert_eq!(run(&mut core), ["song"], "{:?}", core.error);
+            assert_eq!(mock.with_ytm(|y| y.player_calls["ytMockSong3"]), 2, "resolved again after the 403");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn with_the_cache_off_youtube_streams_through_a_scratch_file() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            let (cache, dir) = temp_cache("off", 1 << 30, false);
+            with_resolver(&cache, &mock);
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![yt("a", "ytMockSong4")], 0));
+            assert_eq!(run(&mut core), ["a"]);
+            core.handle(Command::PlayPlaylist(vec![yt("a", "ytMockSong4")], 0));
+            assert_eq!(run(&mut core), ["a"]);
+            assert_eq!(mock.with_ytm(|y| y.player_calls["ytMockSong4"]), 2, "nothing cached: resolved each time");
+            assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written to the cache folder");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn the_cache_limit_evicts_youtube_songs_too() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            let size = mockplex::library::audio_by_name("t03.m4a").unwrap().bytes.len() as u64;
+            let (cache, dir) = temp_cache("limit", size * 3 / 2, true);
+            with_resolver(&cache, &mock);
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![yt("first", "ytMockSong5")], 0));
+            assert_eq!(run(&mut core), ["first"]);
+            // Different mtimes for the LRU order.
+            std::thread::sleep(Duration::from_millis(1100));
+            core.handle(Command::PlayPlaylist(vec![yt("second", "ytMockSong6")], 0));
+            assert_eq!(run(&mut core), ["second"]);
+            let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".audio")).collect();
+            assert_eq!(names.len(), 1, "{names:?}");
+            assert!(names[0].contains("ytMockSong6"), "the older song was evicted: {names:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn without_a_resolver_youtube_songs_are_skipped() {
+            let (cache, dir) = temp_cache("noresolver", 1 << 30, true);
+            let mut core = core_with(cache);
+            core.handle(Command::PlayPlaylist(vec![yt("a", "ytMockSong1"), spec("t02.flac", None)], 0));
+            assert_eq!(run(&mut core), ["t02.flac"]);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }

@@ -45,8 +45,16 @@ impl Reporter {
         Self { tx }
     }
 
+    /// Queue the calls. YouTube Music songs (negative ids) are not on the server and are never
+    /// reported.
     pub fn apply(&self, actions: &[Action]) {
         for a in actions {
+            let id = match a {
+                Action::Timeline { id, .. } | Action::Scrobble(id) => *id,
+            };
+            if crate::ytm::catalog::is_yt(id) {
+                continue;
+            }
             let _ = self.tx.send(a.clone());
         }
     }
@@ -179,5 +187,37 @@ mod tests {
         let a = st.observe(Some(6), PlayState::Playing, 0, 10_000);
         assert_eq!(a[0], Action::Timeline { id: 5, state: PlayState::Stopped, time_ms: 9_200, duration_ms: 10_000 });
         assert!(a.iter().all(|a| !matches!(a, Action::Scrobble(_))), "not scrobbled twice");
+    }
+
+    #[test]
+    fn youtube_songs_never_reach_the_server() {
+        use crate::plex::resources::ServerConnection;
+        let mock = mockplex::MockServer::start(mockplex::MockConfig::default()).unwrap();
+        let conn = ServerConnection {
+            server_id: mockplex::SERVER_ID.into(),
+            server_name: "mock".into(),
+            uri: mock.url.clone(),
+            token: mockplex::SERVER_TOKEN.into(),
+            local: true,
+            relay: false,
+            latency_ms: 1,
+        };
+        let pms = PmsClient::new(crate::plex::Http::new(crate::plex::ClientInfo::new("t")), conn);
+        let r = Reporter::start(pms);
+        let yt = crate::ytm::catalog::raw_id("ytMockSong1");
+        r.apply(&[
+            Action::Timeline { id: yt, state: PlayState::Playing, time_ms: 1000, duration_ms: 8000 },
+            Action::Scrobble(yt),
+            Action::Timeline { id: 10_000, state: PlayState::Playing, time_ms: 1000, duration_ms: 8000 },
+            Action::Scrobble(10_000),
+        ]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while mock.requests_to("/:/scrobble").is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let keys: Vec<String> = mock.requests().iter().filter(|q| q.path == "/:/timeline" || q.path == "/:/scrobble").filter_map(|q| q.query.get("ratingKey").or(q.query.get("key")).cloned()).collect();
+        assert_eq!(keys.len(), 2, "only the Plex song was reported: {keys:?}");
+        assert!(keys.iter().all(|k| k.contains("10000")), "{keys:?}");
     }
 }

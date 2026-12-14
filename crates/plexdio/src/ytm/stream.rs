@@ -127,6 +127,15 @@ pub fn resolve(client: &YtClient, video_id: &str) -> Result<Resolved> {
     Err(last)
 }
 
+/// The audio cache's view of the resolver.
+pub struct Resolver(pub std::sync::Arc<YtClient>);
+
+impl crate::audio::source::StreamResolver for Resolver {
+    fn resolve(&self, video_id: &str) -> std::result::Result<crate::audio::source::ResolvedStream, String> {
+        resolve(&self.0, video_id).map(|r| crate::audio::source::ResolvedStream { url: r.url, user_agent: r.user_agent.to_string() }).map_err(|e| e.to_string())
+    }
+}
+
 /// The `yt-dlp` fallback (desktop only, and only when the user has it installed).
 pub mod ytdlp {
     use super::{Resolved, Result, YtError};

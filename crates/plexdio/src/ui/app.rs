@@ -1341,7 +1341,12 @@ impl PlexdioApp {
                 let first_load = self.library.is_none();
                 match res {
                     Ok(m) => {
-                        self.library = Some(*m);
+                        let mut m = *m;
+                        // The reload is Plex data only: keep the YouTube entities.
+                        if let Some(old) = self.library.as_mut() {
+                            m.ext = std::mem::take(&mut old.ext);
+                        }
+                        self.library = Some(m);
                         self.library_ver += 1;
                     }
                     Err(e) => {
@@ -1921,6 +1926,23 @@ impl PlexdioApp {
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(t) = lib.track(*id) else { continue };
+            if crate::ytm::catalog::is_yt(t.id) {
+                // YouTube Music: resolved and cached when opened; skipped while the feature is off.
+                let Some(source) = crate::ytm::catalog::source(t).filter(|_| self.config.ytm_enabled) else { continue };
+                out.push(TrackSpec {
+                    id: t.id,
+                    title: t.title.to_string(),
+                    artist: t.display_artist().to_string(),
+                    album: t.album.to_string(),
+                    duration_ms: t.duration_ms as u64,
+                    gain_db: None,
+                    album_gain_db: None,
+                    weight: 1.0,
+                    source,
+                    fallback: None,
+                });
+                continue;
+            }
             let codec = t.codec.as_deref().unwrap_or("").to_ascii_lowercase();
             let container = t.container.as_deref().unwrap_or("").to_ascii_lowercase();
             // One transcode session per song (see `PmsClient::transcode_url`).
@@ -2012,7 +2034,10 @@ impl PlexdioApp {
                 PlayState::Paused => ServerPlayState::Paused,
                 PlayState::Idle => ServerPlayState::Stopped,
             };
-            let track = st.track.as_ref().map(|t| t.id);
+            // A YouTube Music song is "nothing playing" as far as the Plex server and the local
+            // play history go: the Plex song before it is reported stopped, and nothing about
+            // the YouTube one is sent.
+            let track = st.track.as_ref().map(|t| t.id).filter(|id| !crate::ytm::catalog::is_yt(*id));
             let duration = st.duration_ms.max(st.track.as_ref().map_or(0, |t| t.duration_ms));
             (state, track, duration, st.position_ms, st.state == PlayState::Playing)
         };
@@ -3850,7 +3875,7 @@ impl PlexdioApp {
     /// when silent play is switched on mid-track (instead of lingering until it times out).
     fn end_server_session(&mut self) {
         let Some(t) = &self.playback.track else { return };
-        if self.playback.state == PlayState::Idle || self.pms.is_none() || self.offline {
+        if self.playback.state == PlayState::Idle || self.pms.is_none() || self.offline || crate::ytm::catalog::is_yt(t.id) {
             return;
         }
         let stop = crate::player::report::Action::Timeline {

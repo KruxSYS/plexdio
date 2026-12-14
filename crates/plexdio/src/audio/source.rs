@@ -21,11 +21,22 @@ use symphonia::core::io::MediaSource;
 pub enum SourceSpec {
     Local(PathBuf),
     Http { url: String, key: String },
+    /// A YouTube Music song. Its stream URL expires, so it is resolved (through the cache's
+    /// [`StreamResolver`]) only when the song is opened and not already cached.
+    YouTube { video_id: String, key: String },
 }
 
 impl SourceSpec {
     pub fn is_http(&self) -> bool {
         matches!(self, SourceSpec::Http { .. })
+    }
+
+    /// The audio cache key of a streamed source.
+    pub fn cache_key(&self) -> Option<&str> {
+        match self {
+            SourceSpec::Http { key, .. } | SourceSpec::YouTube { key, .. } => Some(key),
+            SourceSpec::Local(_) => None,
+        }
     }
 
     /// Streamed through the server's transcoder (as opposed to the original file).
@@ -43,6 +54,40 @@ pub enum Origin {
     CacheHit,
     /// Being downloaded from the server right now.
     Stream,
+}
+
+/// A resolved YouTube stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedStream {
+    pub url: String,
+    /// `User-Agent` to download it with (the client that resolved it).
+    pub user_agent: String,
+}
+
+/// Turns a YouTube video id into a stream URL (see `ytm::stream`). Set on the cache by the app
+/// while YouTube Music is turned on.
+pub trait StreamResolver: Send + Sync {
+    fn resolve(&self, video_id: &str) -> Result<ResolvedStream, String>;
+}
+
+#[derive(Default)]
+struct ResolverSlot(std::sync::RwLock<Option<Arc<dyn StreamResolver>>>);
+
+impl std::fmt::Debug for ResolverSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = self.0.read().map(|r| r.is_some()).unwrap_or(false);
+        write!(f, "ResolverSlot({})", if set { "set" } else { "none" })
+    }
+}
+
+/// How a download fetches its bytes.
+#[derive(Clone)]
+enum Fetch {
+    /// One request from the current offset to the end (Plex).
+    Plain(String),
+    /// Bounded byte ranges of [`crate::ytm::stream::CHUNK`] (YouTube throttles one long request
+    /// to about twice real time). A 403 means the URL expired: it is resolved again once.
+    Chunked { url: String, user_agent: String, video_id: String, resolver: Arc<dyn StreamResolver> },
 }
 
 /// Why a downloaded body is clearly not audio, judging by its first bytes: empty, or a text
@@ -475,6 +520,8 @@ struct CacheShared {
     generation: AtomicU64,
     /// One eviction pass at a time.
     evicting: Mutex<()>,
+    /// Resolves YouTube songs; `None` while YouTube Music is off.
+    resolver: ResolverSlot,
 }
 
 /// Track id of a cache file (`<id>_<ext>.audio` / `<id>_t320_mp3.audio`).
@@ -491,6 +538,18 @@ impl AudioCache {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Set (or clear, when YouTube Music is turned off) the YouTube stream resolver. Shared by
+    /// every clone of this cache.
+    pub fn set_resolver(&self, resolver: Option<Arc<dyn StreamResolver>>) {
+        if let Ok(mut r) = self.shared.resolver.0.write() {
+            *r = resolver;
+        }
+    }
+
+    fn resolver(&self) -> Option<Arc<dyn StreamResolver>> {
+        self.shared.resolver.0.read().ok()?.clone()
     }
 
     /// Change the size limit and whether new streams are kept (takes effect immediately).
@@ -663,32 +722,57 @@ impl AudioCache {
             }
             SourceSpec::Http { url, key } => {
                 if !self.enabled() {
-                    return self.open_streaming(http, url, key, None).map(|s| (s, Origin::Stream));
+                    return self.open_streaming(http, Fetch::Plain(url.clone()), key, None).map(|s| (s, Origin::Stream));
                 }
                 self.ensure_dir().map_err(|e| format!("audio cache: {e}"))?;
                 let path = self.file_for(key);
-                let marker = path.with_extension("done");
-                if marker.exists() {
-                    if let Ok(file) = File::open(&path) {
-                        // Refresh the LRU timestamp.
-                        if let Ok(mut f) = OpenOptions::new().append(true).open(&path) {
-                            let _ = f.write_all(&[]);
-                            let _ = f.set_modified(SystemTime::now());
-                        }
-                        log::debug!("audio cache hit {} ({} bytes)", path.display(), file.metadata().map(|m| m.len()).unwrap_or(0));
-                        return Ok((Box::new(file), Origin::CacheHit));
-                    }
+                if let Some(file) = self.cache_hit(&path) {
+                    return Ok((file, Origin::CacheHit));
                 }
-                self.open_streaming(http, url, key, Some(path)).map(|s| (s, Origin::Stream))
+                self.open_streaming(http, Fetch::Plain(url.clone()), key, Some(path)).map(|s| (s, Origin::Stream))
+            }
+            SourceSpec::YouTube { video_id, key } => {
+                let path = if self.enabled() {
+                    self.ensure_dir().map_err(|e| format!("audio cache: {e}"))?;
+                    let path = self.file_for(key);
+                    if let Some(file) = self.cache_hit(&path) {
+                        return Ok((file, Origin::CacheHit));
+                    }
+                    // Joining a running download needs no fresh URL.
+                    if let Some(src) = join_inflight(&path) {
+                        return Ok((src, Origin::Stream));
+                    }
+                    Some(path)
+                } else {
+                    None
+                };
+                let resolver = self.resolver().ok_or_else(|| "YouTube Music is turned off".to_string())?;
+                let r = resolver.resolve(video_id)?;
+                let fetch = Fetch::Chunked { url: r.url, user_agent: r.user_agent, video_id: video_id.clone(), resolver };
+                self.open_streaming(http, fetch, key, path).map(|s| (s, Origin::Stream))
             }
         }
+    }
+
+    /// A completed download of `path`, with its LRU timestamp refreshed.
+    fn cache_hit(&self, path: &Path) -> Option<Box<dyn MediaSource>> {
+        if !path.with_extension("done").exists() {
+            return None;
+        }
+        let file = File::open(path).ok()?;
+        if let Ok(mut f) = OpenOptions::new().append(true).open(path) {
+            let _ = f.write_all(&[]);
+            let _ = f.set_modified(SystemTime::now());
+        }
+        log::debug!("audio cache hit {} ({} bytes)", path.display(), file.metadata().map(|m| m.len()).unwrap_or(0));
+        Some(Box::new(file))
     }
 
     /// Forget a streamed track whose bytes would not play: stop its download if one is running,
     /// delete the cache file and its marker, and drop it from the index, so the next open
     /// downloads it afresh. Local files (offline downloads) are the user's and are never touched.
     pub fn invalidate(&self, spec: &SourceSpec) {
-        let SourceSpec::Http { key, .. } = spec else { return };
+        let Some(key) = spec.cache_key() else { return };
         let path = self.file_for(key);
         let marker = path.with_extension("done");
         if let Ok(mut reg) = registry().lock() {
@@ -707,7 +791,7 @@ impl AudioCache {
         }
     }
 
-    fn open_streaming(&self, http: &Http, url: &str, key: &str, path: Option<PathBuf>) -> Result<Box<dyn MediaSource>, String> {
+    fn open_streaming(&self, http: &Http, fetch: Fetch, key: &str, path: Option<PathBuf>) -> Result<Box<dyn MediaSource>, String> {
         let (path, marker, temp) = match path {
             Some(p) => {
                 let m = p.with_extension("done");
@@ -746,7 +830,7 @@ impl AudioCache {
             let dl = Download::new(file);
             reg.insert(path.clone(), Arc::downgrade(&dl));
             drop(reg);
-            return self.spawn_download(http, url, key, dl, path, marker, None);
+            return self.spawn_download(http, fetch, key, dl, path, marker, None);
         }
         let file = OpenOptions::new()
             .create(true)
@@ -756,7 +840,7 @@ impl AudioCache {
             .open(&path)
             .map_err(|e| format!("stream cache {}: {e}", path.display()))?;
         let dl = Download::new(file);
-        self.spawn_download(http, url, key, dl, path, marker, temp)
+        self.spawn_download(http, fetch, key, dl, path, marker, temp)
     }
 
     /// Start the transfer for an already-prepared cache file and hand back a reader.
@@ -764,7 +848,7 @@ impl AudioCache {
     fn spawn_download(
         &self,
         http: &Http,
-        url: &str,
+        fetch: Fetch,
         key: &str,
         dl: Arc<Download>,
         path: PathBuf,
@@ -773,7 +857,11 @@ impl AudioCache {
     ) -> Result<Box<dyn MediaSource>, String> {
         log::debug!("audio download start {} ({})", key, path.display());
         let http = http.clone();
-        let url = url.to_string();
+        // Plex URLs carry the transcode session; YouTube ones have none.
+        let url = match &fetch {
+            Fetch::Plain(u) => u.clone(),
+            Fetch::Chunked { .. } => String::new(),
+        };
         let thread_dl = dl.clone();
         let thread_path = path.clone();
         let cache = self.clone();
@@ -784,7 +872,13 @@ impl AudioCache {
                 if let Some(s) = &session {
                     session_begin(s);
                 }
-                let result = download(&http, &url, &thread_dl);
+                let result = match fetch {
+                    Fetch::Plain(_) => download(&http, &url, &thread_dl),
+                    Fetch::Chunked { url, user_agent, video_id, resolver } => {
+                        let mut yt = YtFetch { url, user_agent, video_id, resolver, reresolved: false, chunk: crate::ytm::stream::CHUNK };
+                        with_retries(&thread_dl, |off| yt.download_from(&thread_dl, off))
+                    }
+                };
                 let mut completed = false;
                 // Cancelled, errored or not audio: the server's transcode may be stuck.
                 let mut failed = result.is_err();
@@ -869,6 +963,11 @@ const MAX_RETRIES_BEFORE_DATA: u32 = 2;
 /// timeouts). Each reconnect asks for the bytes after what is already on disk (`Range`), so the
 /// decoder just waits a moment and playback carries on where it was.
 fn download(http: &Http, url: &str, dl: &Arc<Download>) -> Result<(), String> {
+    with_retries(dl, |offset| download_from(http, url, dl, offset))
+}
+
+/// The reconnect loop of [`download`], around any `attempt(offset)` that appends from `offset`.
+fn with_retries(dl: &Arc<Download>, mut attempt: impl FnMut(u64) -> Result<(), DownloadError>) -> Result<(), String> {
     let mut failures = 0u32;
     loop {
         let (before, total) = dl.state.lock().map(|s| (s.available, s.total)).unwrap_or((0, None));
@@ -876,7 +975,7 @@ fn download(http: &Http, url: &str, dl: &Arc<Download>) -> Result<(), String> {
             // Every byte arrived before the connection dropped; asking for more would get a 416.
             return Ok(());
         }
-        let err = match download_from(http, url, dl, before) {
+        let err = match attempt(before) {
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
@@ -933,7 +1032,7 @@ fn download_from(http: &Http, url: &str, dl: &Arc<Download>, offset: u64) -> Res
     log::debug!("audio download response {status} ({len:?} bytes) from byte {offset}");
     // 206: the body starts at `offset`. 200: the server ignored the range and sends everything,
     // so the bytes we already have are skipped.
-    let mut skip = if status == 206 { 0 } else { offset };
+    let skip = if status == 206 { 0 } else { offset };
     {
         let mut st = dl.state.lock().map_err(|_| DownloadError::fatal("state poisoned".into()))?;
         if st.total.is_none() {
@@ -941,6 +1040,17 @@ fn download_from(http: &Http, url: &str, dl: &Arc<Download>, offset: u64) -> Res
         }
     }
     dl.wake.notify_all();
+    append_body(dl, &mut reader, skip)?;
+    let st = dl.state.lock().map_err(|_| DownloadError::fatal("state poisoned".into()))?;
+    // A connection that closes early looks like a clean end; check against the length.
+    match st.total {
+        Some(total) if st.available < total => Err(DownloadError::retry(format!("download: connection closed at {} of {total} bytes", st.available))),
+        _ => Ok(()),
+    }
+}
+
+/// Append a response body to the download until it ends, dropping its first `skip` bytes.
+fn append_body(dl: &Arc<Download>, reader: &mut dyn Read, mut skip: u64) -> Result<(), DownloadError> {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         if dl.cancel.load(Ordering::Relaxed) {
@@ -948,14 +1058,7 @@ fn download_from(http: &Http, url: &str, dl: &Arc<Download>, offset: u64) -> Res
         }
         let n = reader.read(&mut buf).map_err(|e| DownloadError::retry(format!("download: {e}")))?;
         if n == 0 {
-            let st = dl.state.lock().map_err(|_| DownloadError::fatal("state poisoned".into()))?;
-            // A connection that closes early looks like a clean end; check against the length.
-            return match st.total {
-                Some(total) if st.available < total => {
-                    Err(DownloadError::retry(format!("download: connection closed at {} of {total} bytes", st.available)))
-                }
-                _ => Ok(()),
-            };
+            return Ok(());
         }
         let mut chunk = &buf[..n];
         if skip > 0 {
@@ -976,6 +1079,96 @@ fn download_from(http: &Http, url: &str, dl: &Arc<Download>, offset: u64) -> Res
         }
         dl.wake.notify_all();
     }
+}
+
+/// HTTP client for YouTube stream ranges (no Plex headers).
+fn yt_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| crate::ytm::client::agent(Duration::from_secs(60)))
+}
+
+/// `bytes a-b/total` → total.
+fn content_range_total(v: &str) -> Option<u64> {
+    v.rsplit_once('/')?.1.trim().parse().ok()
+}
+
+/// A YouTube stream download in [`crate::ytm::stream::CHUNK`]-sized ranges.
+struct YtFetch {
+    url: String,
+    user_agent: String,
+    video_id: String,
+    resolver: Arc<dyn StreamResolver>,
+    /// The URL was already resolved again once after a 403.
+    reresolved: bool,
+    /// Bytes per range request.
+    chunk: u64,
+}
+
+impl YtFetch {
+    /// Fetch ranges from `offset` until the whole file is on disk.
+    fn download_from(&mut self, dl: &Arc<Download>, mut offset: u64) -> Result<(), DownloadError> {
+        loop {
+            let total = dl.state.lock().ok().and_then(|s| s.total);
+            if total.is_some_and(|t| offset >= t) {
+                return Ok(());
+            }
+            let end = offset + self.chunk - 1;
+            let end = total.map_or(end, |t| end.min(t - 1));
+            let resp = yt_agent()
+                .get(&self.url)
+                .header("User-Agent", self.user_agent.as_str())
+                .header("Range", format!("bytes={offset}-{end}"))
+                .call()
+                .map_err(|e| DownloadError::retry(format!("youtube download: {e}")))?;
+            let status = resp.status().as_u16();
+            match status {
+                206 => {}
+                // Expired or refused URL: resolve the song again, once.
+                403 | 410 if !self.reresolved => {
+                    self.reresolved = true;
+                    log::info!("youtube stream URL for {} refused (HTTP {status}); resolving again", self.video_id);
+                    let r = self.resolver.resolve(&self.video_id).map_err(DownloadError::fatal)?;
+                    self.url = r.url;
+                    self.user_agent = r.user_agent;
+                    continue;
+                }
+                s if s == 429 || s >= 500 => return Err(DownloadError::retry(format!("youtube download: HTTP {s}"))),
+                s => return Err(DownloadError::fatal(format!("youtube download: HTTP {s}"))),
+            }
+            let range_total = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(content_range_total);
+            if let Ok(mut st) = dl.state.lock() {
+                if st.total.is_none() {
+                    st.total = range_total;
+                }
+            }
+            dl.wake.notify_all();
+            let mut reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+            let before = dl.state.lock().map(|s| s.available).unwrap_or(offset);
+            append_body(dl, &mut reader, 0)?;
+            let after = dl.state.lock().map(|s| s.available).unwrap_or(before);
+            if after == before {
+                return Err(DownloadError::retry(format!("youtube download: empty range at byte {offset}")));
+            }
+            offset = after;
+            if range_total.is_none() {
+                // No length to aim for: a short range was the last one.
+                if after - before < self.chunk {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// A running download of `path` that a new reader can share.
+fn join_inflight(path: &Path) -> Option<Box<dyn MediaSource>> {
+    let reg = registry().lock().ok()?;
+    let dl = reg.get(path).and_then(Weak::upgrade)?;
+    let reusable = !dl.cancel.load(Ordering::Relaxed) && !dl.invalid.load(Ordering::Relaxed) && dl.state.lock().map(|s| s.error.is_none()).unwrap_or(false);
+    reusable.then(|| {
+        log::debug!("joining in-flight download {}", path.display());
+        Box::new(ProgressiveSource::new(dl, None)) as Box<dyn MediaSource>
+    })
 }
 
 #[cfg(test)]
@@ -1237,5 +1430,32 @@ mod tests {
         cache.clear().unwrap();
         assert!(cache.cached_ids().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct FixedResolver(String);
+
+    impl StreamResolver for FixedResolver {
+        fn resolve(&self, _video_id: &str) -> Result<ResolvedStream, String> {
+            Ok(ResolvedStream { url: self.0.clone(), user_agent: "test".into() })
+        }
+    }
+
+    #[test]
+    fn youtube_streams_download_in_bounded_ranges() {
+        let mock = mockplex::MockServer::start(mockplex::MockConfig::default()).unwrap();
+        let want = mockplex::library::audio_by_name("t03.m4a").unwrap().bytes;
+        let url = format!("{}/ytm/videoplayback/ytMockSong1?itag=140", mock.url);
+        let dl = test_download(b"");
+        dl.state.lock().unwrap().total = None;
+        let mut yt = YtFetch { url: url.clone(), user_agent: "test".into(), video_id: "ytMockSong1".into(), resolver: Arc::new(FixedResolver(url)), reresolved: false, chunk: 4096 };
+        with_retries(&dl, |off| yt.download_from(&dl, off)).unwrap();
+        let st = dl.state.lock().unwrap();
+        assert_eq!(st.total, Some(want.len() as u64), "the length came from Content-Range");
+        assert_eq!(st.available, want.len() as u64);
+        let mut got = vec![0u8; want.len()];
+        assert_eq!(read_at(&st.file, &mut got, 0).unwrap(), want.len());
+        assert_eq!(got, want);
+        let chunks = want.len().div_ceil(4096) as u32;
+        assert_eq!(mock.with_ytm(|y| y.stream_calls["ytMockSong1"]), chunks, "one request per range");
     }
 }
