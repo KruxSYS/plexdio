@@ -138,7 +138,8 @@ fn the_tab_is_hidden_and_silent_while_off() {
     assert!(h.app.history.iter().all(|r| !matches!(r, Route::YouTube(_)) && !matches!(r, Route::Album(i) if *i < 0)), "{:?}", h.app.history);
     let before = youtube_requests(&mock);
     h.run_for(0.5);
-    assert_eq!(youtube_requests(&mock), before);
+    let late: Vec<String> = mock.requests().iter().filter(|r| r.path.starts_with("/youtubei/") || r.path.starts_with("/ytm/")).skip(before).map(|r| r.path.clone()).collect();
+    assert!(late.is_empty(), "YouTube requests after turning it off: {late:?}");
 }
 
 #[test]
@@ -264,4 +265,27 @@ fn a_plex_album_and_a_youtube_song_play_in_order() {
     assert_eq!(order, [plex[0], plex[1], yt]);
     // The YouTube song was never reported to Plex.
     assert!(mock.requests_to("/:/timeline").iter().all(|r| r.query.get("ratingKey").map(String::as_str) != Some(&yt.to_string())));
+}
+
+#[test]
+fn youtube_rows_offer_only_the_queue_actions() {
+    use plexdio::cache::offline::OfflineState;
+    use plexdio::ui::views::common::{track_menu_entries, MenuEntry::*};
+    let _g = serial();
+    let mock = mock();
+    let mut h = open(Config::default(), "menu", &mock);
+    turn_on(&mut h, false);
+    h.app.navigate(Route::YouTube(YtTab::Home));
+    h.page(yview::HOME);
+    let lib = h.app.library.as_ref().unwrap();
+    let offline = OfflineState::default();
+    let yt = raw_id("ytMockSong1");
+    assert!(lib.track(yt).unwrap().album_id < 0, "the song has a (YouTube) album");
+    assert_eq!(track_menu_entries(lib, &offline, yt, None), [Play, PlayNext, AddToQueue, AddToPlaylist, TrackInfo]);
+    // A Plex song keeps everything.
+    let plex = lib.tracks[0].id;
+    let all = track_menu_entries(lib, &offline, plex, None);
+    for e in [Play, PlayNext, AddToQueue, AddToPlaylist, Radio, GoToAlbum, GoToArtist, Download, TrackInfo, Rate] {
+        assert!(all.contains(&e), "{e:?} missing for a Plex song: {all:?}");
+    }
 }

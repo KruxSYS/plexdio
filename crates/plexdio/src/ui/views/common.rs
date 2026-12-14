@@ -887,73 +887,110 @@ pub fn selection_bar(ui: &mut egui::Ui, ctx: &mut ViewCtx, bottom: egui::Pos2) {
     }
 }
 
+/// One entry of a song's right-click menu (or touch action sheet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuEntry {
+    Play,
+    PlayNext,
+    AddToQueue,
+    AddToPlaylist,
+    RemoveFromPlaylist,
+    Radio,
+    GoToAlbum,
+    GoToArtist,
+    RemoveDownload,
+    Download,
+    TrackInfo,
+    Rate,
+}
+
+/// What a song's menu offers. YouTube Music songs get only Play, Play next, Add to queue, Add to
+/// playlist and Track info: rating, radio, downloads and the Plex album/artist pages are Plex
+/// features.
+pub fn track_menu_entries(lib: &LibraryModel, offline: &crate::cache::offline::OfflineState, id: Id, playlist: Option<Id>) -> Vec<MenuEntry> {
+    use MenuEntry::*;
+    let Some(t) = lib.track(id) else { return Vec::new() };
+    if crate::ytm::catalog::is_yt(id) {
+        let mut v = vec![Play, PlayNext, AddToQueue, AddToPlaylist];
+        if playlist.is_some() {
+            v.push(RemoveFromPlaylist);
+        }
+        v.push(TrackInfo);
+        return v;
+    }
+    let mut v = vec![Play, PlayNext, AddToQueue, AddToPlaylist];
+    if playlist.is_some() {
+        v.push(RemoveFromPlaylist);
+    }
+    v.push(Radio);
+    if lib.album(t.album_id).is_some() {
+        v.push(GoToAlbum);
+    }
+    if lib.artist(t.artist_id).is_some() {
+        v.push(GoToArtist);
+    }
+    let pin = (crate::cache::offline::PinKind::Track, id);
+    if offline.pinned(pin) {
+        v.push(RemoveDownload);
+    } else if !offline.has(id) {
+        v.push(Download);
+    }
+    v.push(TrackInfo);
+    v.push(Rate);
+    v
+}
+
 pub fn track_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id, ids: &[Id], row: usize, playlist: Option<Id>) {
     let Some(t) = ctx.lib.track(id) else { return };
     let (album_id, artist_id, rating) = (t.album_id, t.artist_id, t.user_rating);
-    // YouTube Music songs: no rating, radio or download (those are Plex features).
-    let yt = crate::ytm::catalog::is_yt(id);
-    ui.set_min_width(180.0);
-    if ui.button("Play").clicked() {
-        ctx.actions.push(UiAction::Play(ids.to_vec(), row));
-        ui.close();
-    }
-    if ui.button("Play next").clicked() {
-        ctx.actions.push(UiAction::PlayNext(vec![id]));
-        ui.close();
-    }
-    if ui.button("Add to queue").clicked() {
-        ctx.actions.push(UiAction::AddToQueue(vec![id]));
-        ui.close();
-    }
-    ui.menu_button("Add to playlist", |ui| add_to_playlist_menu(ui, ctx, &[id], playlist));
-    if let Some(pl) = playlist {
-        if ui.button("Remove from this playlist").clicked() {
-            ctx.actions.push(UiAction::RemoveFromPlaylist(pl, vec![row]));
-            ui.close();
-        }
-    }
-    if !yt && ui.button("Start track radio").clicked() {
-        ctx.actions.push(UiAction::Radio(RadioSeed::Track(id)));
-        ui.close();
-    }
-    ui.separator();
-    if ctx.lib.album(album_id).is_some() && ui.button("Go to album").clicked() {
-        ctx.actions.push(UiAction::Navigate(Route::Album(album_id)));
-        ui.close();
-    }
-    if ctx.lib.artist(artist_id).is_some() && ui.button("Go to artist").clicked() {
-        ctx.actions.push(UiAction::Navigate(Route::Artist(artist_id)));
-        ui.close();
-    }
     let pin = (crate::cache::offline::PinKind::Track, id);
-    if !yt && ctx.offline.pinned(pin) {
-        if ui.button("Remove download").clicked() {
-            ctx.actions.push(UiAction::SetOffline(vec![pin], false));
+    ui.set_min_width(180.0);
+    let mut sep_done = false;
+    for e in track_menu_entries(ctx.lib, ctx.offline, id, playlist) {
+        // A line before the navigation/download group and before the stars.
+        if matches!(e, MenuEntry::GoToAlbum | MenuEntry::GoToArtist | MenuEntry::RemoveDownload | MenuEntry::Download) && !sep_done {
+            ui.separator();
+            sep_done = true;
+        }
+        let (label, action) = match e {
+            MenuEntry::Play => ("Play", UiAction::Play(ids.to_vec(), row)),
+            MenuEntry::PlayNext => ("Play next", UiAction::PlayNext(vec![id])),
+            MenuEntry::AddToQueue => ("Add to queue", UiAction::AddToQueue(vec![id])),
+            MenuEntry::AddToPlaylist => {
+                ui.menu_button("Add to playlist", |ui| add_to_playlist_menu(ui, ctx, &[id], playlist));
+                continue;
+            }
+            MenuEntry::RemoveFromPlaylist => match playlist {
+                Some(pl) => ("Remove from this playlist", UiAction::RemoveFromPlaylist(pl, vec![row])),
+                None => continue,
+            },
+            MenuEntry::Radio => ("Start track radio", UiAction::Radio(RadioSeed::Track(id))),
+            MenuEntry::GoToAlbum => ("Go to album", UiAction::Navigate(Route::Album(album_id))),
+            MenuEntry::GoToArtist => ("Go to artist", UiAction::Navigate(Route::Artist(artist_id))),
+            MenuEntry::RemoveDownload => ("Remove download", UiAction::SetOffline(vec![pin], false)),
+            MenuEntry::Download => ("Download", UiAction::SetOffline(vec![pin], true)),
+            MenuEntry::TrackInfo => ("Track info…", UiAction::TrackInfo(id)),
+            MenuEntry::Rate => {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Rate");
+                    for star in 1..=5u8 {
+                        let filled = rating >= (star * 2) as f32;
+                        if icons::button(ui, if filled { Icon::StarFilled } else { Icon::Star }, 20.0, filled).clicked() {
+                            let new = if filled && rating as u8 == star * 2 { 0 } else { star * 2 };
+                            ctx.actions.push(UiAction::Rate(id, new));
+                            ui.close();
+                        }
+                    }
+                });
+                continue;
+            }
+        };
+        if ui.button(label).clicked() {
+            ctx.actions.push(action);
             ui.close();
         }
-    } else if !yt && !ctx.offline.has(id) && ui.button("Download").clicked() {
-        ctx.actions.push(UiAction::SetOffline(vec![pin], true));
-        ui.close();
     }
-    if ui.button("Track info…").clicked() {
-        ctx.actions.push(UiAction::TrackInfo(id));
-        ui.close();
-    }
-    if yt {
-        return;
-    }
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("Rate");
-        for star in 1..=5u8 {
-            let filled = rating >= (star * 2) as f32;
-            if icons::button(ui, if filled { Icon::StarFilled } else { Icon::Star }, 20.0, filled).clicked() {
-                let new = if filled && rating as u8 == star * 2 { 0 } else { star * 2 };
-                ctx.actions.push(UiAction::Rate(id, new));
-                ui.close();
-            }
-        }
-    });
 }
 
 #[derive(Clone, Copy)]

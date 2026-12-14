@@ -92,6 +92,13 @@ impl ArtCache {
         self.offline = offline;
     }
 
+    /// Stop loading these images (queued requests are dropped; loaded textures stay until
+    /// they are evicted).
+    pub fn forget(&mut self, thumbs: &std::collections::HashSet<String>) {
+        self.pending.retain(|k| !thumbs.contains(&k.thumb));
+        self.svc.forget(thumbs);
+    }
+
     /// Drop all textures and pending state (library switch).
     pub fn reset(&mut self) {
         self.textures.clear();

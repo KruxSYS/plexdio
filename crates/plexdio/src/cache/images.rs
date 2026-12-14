@@ -124,6 +124,13 @@ impl ImageService {
         self.shared.cv.notify_one();
     }
 
+    /// Forget queued requests for these images (YouTube Music was turned off).
+    pub fn forget(&self, thumbs: &std::collections::HashSet<String>) {
+        if let Ok(mut q) = self.shared.queue.lock() {
+            q.items.retain(|k| !thumbs.contains(&k.thumb));
+        }
+    }
+
     /// Forget queued requests (e.g. when switching libraries).
     pub fn clear_queue(&self) {
         if let Ok(mut q) = self.shared.queue.lock() {

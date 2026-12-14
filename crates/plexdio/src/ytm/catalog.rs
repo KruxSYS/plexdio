@@ -351,6 +351,15 @@ impl ExtCatalog {
         more
     }
 
+    /// Every artwork URL of the catalog.
+    pub fn thumbs(&self) -> std::collections::HashSet<String> {
+        let t = self.tracks.values().filter_map(|t| t.thumb.as_deref());
+        let a = self.albums.values().filter_map(|a| a.thumb.as_deref());
+        let r = self.artists.values().filter_map(|a| a.thumb.as_deref());
+        let p = self.playlists.values().filter_map(|p| p.composite.as_deref());
+        t.chain(a).chain(r).chain(p).map(str::to_string).collect()
+    }
+
     /// Drop everything (the feature was turned off or the user signed out).
     pub fn clear(&mut self) {
         *self = Self::default();
