@@ -381,7 +381,7 @@ impl PlexdioApp {
 
     /// The signed-in account's YouTube playlists for the Playlists page: Liked songs, then the
     /// library's playlists (as far as they have been fetched).
-    pub(super) fn ytm_library_playlists(&self) -> Vec<crate::library_model::Id> {
+    pub fn ytm_library_playlists(&self) -> Vec<crate::library_model::Id> {
         let (Some(lib), true) = (self.library.as_ref(), self.ytm.enabled() && self.ytm.signed_in()) else {
             return Vec::new();
         };

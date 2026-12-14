@@ -247,6 +247,14 @@ mod tests {
     }
 
     #[test]
+    fn three_seconds_is_the_limit() {
+        let l = lib(vec![track(1, "Edge", "Band", 100)]);
+        assert_eq!(find(&l, "Edge", "Band", 103_000), Some(1), "exactly 3 s off matches");
+        assert_eq!(find(&l, "Edge", "Band", 97_000), Some(1));
+        assert_eq!(find(&l, "Edge", "Band", 103_001), None, "a millisecond more does not");
+    }
+
+    #[test]
     fn two_candidates_mean_no_match() {
         let l = lib(vec![
             track(1, "Intro", "Band", 60),
