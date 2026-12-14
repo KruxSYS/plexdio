@@ -91,6 +91,7 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
             egui::TextEdit::singleline(p.search)
                 .min_size(egui::vec2(0.0, crate::ui::layout::target(ui, 0.0)))
                 .hint_text("Search YouTube Music")
+                .align(egui::Align2::LEFT_CENTER)
                 .desired_width(280.0)
                 .margin(egui::Margin::symmetric(10, 6)),
         );
