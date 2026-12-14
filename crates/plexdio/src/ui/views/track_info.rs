@@ -15,6 +15,8 @@ pub enum Details<'a> {
     Offline,
     Failed(&'a str),
     Ready(&'a Metadata),
+    /// A YouTube Music song: there is no Plex file to ask about.
+    YouTube,
 }
 
 fn kbps(k: i64) -> String {
@@ -143,6 +145,7 @@ pub fn track_info(ui: &mut egui::Ui, lib: &LibraryModel, id: Id, details: Detail
         Details::Loading => note = Some("Asking the server for file details…".to_string()),
         Details::Offline => note = Some("Connect to your server to see the file details.".to_string()),
         Details::Failed(e) => note = Some(format!("Couldn't get the file details: {e}")),
+        Details::YouTube => note = Some("A YouTube Music song: streamed from YouTube (AAC) and cached like your Plex songs.".to_string()),
     }
     file.push(("Track gain", gain(t.gain)));
     file.push(("Album gain", gain(t.album_gain)));

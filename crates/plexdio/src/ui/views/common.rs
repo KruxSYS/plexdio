@@ -716,6 +716,7 @@ pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
     let area = egui::Modal::default_area(egui::Id::unique("action-sheet")).anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -ins.bottom));
     let frame = egui::Frame::popup(&ui.ctx().global_style()).inner_margin(egui::Margin::symmetric(12, 12)).corner_radius(0);
     let width = (screen.width() - ins.left - ins.right - 24.0).min(640.0);
+    let chosen_before = ctx.actions.len();
     let modal = egui::Modal::new(egui::Id::unique("action-sheet-modal")).area(area).frame(frame).show(ui.ctx(), |ui| {
         ui.set_width(width);
         // Flat list rows rather than boxed buttons.
@@ -752,7 +753,9 @@ pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
             }
         });
     });
-    if modal.should_close() {
+    // Something was chosen (also from a submenu like Add to playlist, whose close only closes
+    // the submenu): the sheet goes too.
+    if modal.should_close() || ctx.actions.len() > chosen_before {
         if let Some(t) = ctx.touch.as_deref_mut() {
             t.sheet = None;
         }

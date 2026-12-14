@@ -2864,6 +2864,10 @@ impl PlexdioApp {
             .and_then(|c| c.into_iter().find(|(t, _)| *t == id).map(|(_, n)| n));
         self.dialog = Some(Dialog::TrackInfo { id, local_plays });
         self.track_details = None;
+        // YouTube songs have no Plex file details to fetch.
+        if crate::ytm::catalog::is_yt(id) {
+            return;
+        }
         if let Some(pms) = self.pms.clone().filter(|_| !self.offline) {
             self.jobs.spawn("track-info", move || {
                 let r = pms.metadata(&id.to_string()).map_err(|e| e.user_message()).and_then(|m| m.map(Box::new).ok_or_else(|| "not found on the server".to_string()));
@@ -2928,8 +2932,12 @@ impl PlexdioApp {
                 }
                 Dialog::TrackInfo { id, local_plays } => {
                     use super::views::track_info::{track_info, Details};
-                    ui.set_width(460.0);
+                    // The touch sheet already has the screen's width.
+                    if !touch {
+                        ui.set_width(460.0);
+                    }
                     let details = match (&self.track_details, self.offline || self.pms.is_none()) {
+                        _ if crate::ytm::catalog::is_yt(*id) => Details::YouTube,
                         (Some((tid, Ok(m))), _) if tid == id => Details::Ready(m),
                         (Some((tid, Err(e))), _) if tid == id => Details::Failed(e),
                         (_, true) => Details::Offline,
@@ -3654,7 +3662,9 @@ impl PlexdioApp {
                 // The message wraps in the width left of the actions, so a long error stays
                 // readable and the close button stays on screen.
                 let ytm_expired = text == ytm::EXPIRED_TEXT;
-                let actions = if self.offline || ytm_expired { 120.0 } else { 32.0 };
+                // Room for the close button (a full touch target in the touch layout) and a link.
+                let close = if self.is_touch() { super::layout::MIN_TARGET + 8.0 } else { 32.0 };
+                let actions = if self.offline || ytm_expired { close + 88.0 } else { close };
                 let width = (ui.available_width() - actions).max(120.0);
                 ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_max_width(width);
