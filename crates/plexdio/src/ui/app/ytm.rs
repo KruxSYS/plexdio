@@ -222,6 +222,8 @@ impl PlexdioApp {
             YtStatus::SignedOut
         };
         self.ytm.service = Some(service);
+        // YouTube songs kept in Plex playlists.
+        self.overlay_ingest();
         log::info!(
             "YouTube Music on ({})",
             if cookie.is_some() {

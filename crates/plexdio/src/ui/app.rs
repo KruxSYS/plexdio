@@ -36,6 +36,7 @@ use super::runner::UiApp;
 use super::theme;
 
 mod now_playing;
+mod overlay;
 mod ride;
 mod touch;
 pub use touch::platform_back;
@@ -390,6 +391,10 @@ pub struct PlexdioApp {
     playlist_ops: std::collections::VecDeque<PlaylistOp>,
     /// A playlist edit is running on a worker.
     playlist_busy: bool,
+    /// YouTube songs kept in Plex playlists on this device (read on first use).
+    overlay: Option<crate::ytm::overlay::Overlay>,
+    /// YouTube songs for the playlist being created ("New playlist" from YouTube songs).
+    pending_overlay: Option<Vec<crate::ytm::Song>>,
     /// Home mixes ("Made for you").
     pub mixes: Mixes,
     /// A play was recorded since the mixes were last built.
@@ -553,6 +558,8 @@ impl PlexdioApp {
             track_details: None,
             playlist_ops: Default::default(),
             playlist_busy: false,
+            overlay: None,
+            pending_overlay: None,
             mixes: Mixes::default(),
             mixes_dirty: true,
             radio_job: None,
@@ -1367,6 +1374,7 @@ impl PlexdioApp {
                         }
                         self.library = Some(m);
                         self.library_ver += 1;
+                        self.overlay_ingest();
                     }
                     Err(e) => {
                         log::error!("cannot load cache: {e}");
@@ -2626,13 +2634,26 @@ impl PlexdioApp {
     /// Append tracks to a playlist. `skip_dupes`: `None` asks when some are already in it.
     fn add_to_playlist(&mut self, pl: Id, ids: Vec<Id>, skip_dupes: Option<bool>) {
         let Some(p) = self.can_edit_playlist(pl) else { return };
+        // YouTube songs: a sure Plex match adds that track; the rest stay in the local overlay.
+        let (plex, yt) = self.split_for_playlist(&ids);
         let have: std::collections::HashSet<Id> = p.items.iter().copied().collect();
-        let dupes = ids.iter().filter(|id| have.contains(id)).count();
+        let dupes = plex.iter().filter(|id| have.contains(id)).count() + self.overlay_dupes(pl, &yt);
         if dupes > 0 && skip_dupes.is_none() {
             self.dialog = Some(Dialog::Duplicates { playlist: pl, ids, dupes });
             return;
         }
-        let ids: Vec<Id> = if skip_dupes == Some(true) { ids.into_iter().filter(|id| !have.contains(id)).collect() } else { ids };
+        let skip = skip_dupes == Some(true);
+        let ids: Vec<Id> = if skip { plex.into_iter().filter(|id| !have.contains(id)).collect() } else { plex };
+        let in_overlay = self.overlay_entries(pl);
+        let yt: Vec<crate::ytm::Song> = if skip { yt.into_iter().filter(|s| !in_overlay.iter().any(|e| e.song.video_id == s.video_id)).collect() } else { yt };
+        if !yt.is_empty() {
+            let n = yt.len();
+            self.overlay_add(&p, yt);
+            self.library_ver += 1;
+            if ids.is_empty() {
+                self.banner = Some((format!("Added {} to “{}”. Songs that aren't in your Plex library are kept on this device.", plural_s(n, "song", "songs"), p.title), false));
+            }
+        }
         if ids.is_empty() {
             return;
         }
@@ -2652,9 +2673,25 @@ impl PlexdioApp {
     /// Remove playlist page table rows.
     fn remove_from_playlist(&mut self, pl: Id, rows: &[usize]) {
         let Some(p) = self.can_edit_playlist(pl) else { return };
-        let Some(lib) = self.library.as_ref() else { return };
-        let visible = lib.playlist_rows(&p);
-        let mut pos: Vec<usize> = rows.iter().filter_map(|&r| visible.get(r).copied()).collect();
+        // Table rows are the merged page: Plex entries go on the server, YouTube ones locally.
+        let (visible, _) = self.playlist_page_rows(&p);
+        let mut pos: Vec<usize> = Vec::new();
+        let mut yt: Vec<usize> = Vec::new();
+        for r in rows {
+            match visible.get(*r) {
+                Some(crate::ytm::overlay::Row::Plex(i)) => pos.push(*i),
+                Some(crate::ytm::overlay::Row::Yt(j)) => yt.push(*j),
+                None => {}
+            }
+        }
+        if !yt.is_empty() {
+            let n = self.overlay_remove(pl, &yt);
+            self.library_ver += 1;
+            if pos.is_empty() {
+                self.banner = Some((format!("Removed {} from the playlist.", plural_s(n, "song", "songs")), false));
+                return;
+            }
+        }
         pos.sort_unstable();
         pos.dedup();
         let Some(items) = pos.iter().map(|&i| p.item_ids.get(i).copied().flatten()).collect::<Option<Vec<i64>>>() else {
@@ -2684,21 +2721,40 @@ impl PlexdioApp {
         if from == to {
             return;
         }
+        use crate::ytm::overlay::Row;
         let Some(p) = self.can_edit_playlist(pl) else { return };
-        let Some(lib) = self.library.as_ref() else { return };
-        let visible = lib.playlist_rows(&p);
-        let (Some(&from), Some(&to)) = (visible.get(from), visible.get(to)) else { return };
-        let mut items = p.items.clone();
-        let mut item_ids = p.item_ids.clone();
-        let track = items.remove(from);
-        let item = item_ids.remove(from);
-        items.insert(to, track);
-        item_ids.insert(to, item);
-        let after = if to == 0 { Some(None) } else { item_ids[to - 1].map(Some) };
-        let (Some(item), Some(after)) = (item, after) else {
+        // Rows of the merged page (Plex and YouTube entries).
+        let (visible, entries) = self.playlist_page_rows(&p);
+        if from >= visible.len() || to >= visible.len() {
+            return;
+        }
+        let mut order = visible.clone();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let old_ids = p.item_ids_padded();
+        let Row::Plex(moved_pos) = moved else {
+            // A YouTube entry: only the overlay changes.
+            self.overlay_reanchor(pl, &order, &old_ids, &entries);
+            self.library_ver += 1;
+            return;
+        };
+        // The server puts the item after the Plex entry now before it.
+        let prev = order[..to].iter().rev().find_map(|r| if let Row::Plex(k) = r { Some(*k) } else { None });
+        let after = match prev {
+            None => Some(None),
+            Some(k) => old_ids[k].map(Some),
+        };
+        let (Some(item), Some(after)) = (old_ids[moved_pos], after) else {
             self.banner = Some(("Still saving the last change to this playlist; try again in a moment.".into(), true));
             return;
         };
+        // Local order: the Plex rows as shown, then any not shown (not in the library).
+        let shown: Vec<usize> = order.iter().filter_map(|r| if let Row::Plex(k) = r { Some(*k) } else { None }).collect();
+        let perm: Vec<usize> = shown.iter().copied().chain((0..p.items.len()).filter(|k| !shown.contains(k))).collect();
+        let items: Vec<Id> = perm.iter().map(|&k| p.items[k]).collect();
+        let item_ids: Vec<Option<i64>> = perm.iter().map(|&k| old_ids[k]).collect();
+        // YouTube entries stay where the page shows them.
+        self.overlay_reanchor(pl, &order, &old_ids, &entries);
         if let Some(l) = &mut self.library {
             if let Some(p) = l.playlist_mut(pl) {
                 p.items = items;
@@ -2777,6 +2833,9 @@ impl PlexdioApp {
                 self.library_ver += 1;
                 self.reconcile_downloads();
             }
+        }
+        if let Some(id) = r.created {
+            self.overlay_created(id);
         }
         if let (Some(id), true) = (r.created, r.open) {
             self.navigate(Route::Playlist(id));
@@ -2904,6 +2963,10 @@ impl PlexdioApp {
             Out::Close => {}
             Out::Create(title, ids, open) => {
                 if self.can_edit_playlists() {
+                    // YouTube songs: matched ones go in as Plex tracks, the rest into the new
+                    // playlist's overlay once the server has created it.
+                    let (ids, yt) = self.split_for_playlist(&ids);
+                    self.pending_overlay = (!yt.is_empty()).then_some(yt);
                     self.queue_playlist_op(PlaylistOp::Create { title, ids, open });
                 }
             }
@@ -3653,6 +3716,10 @@ impl PlexdioApp {
         let route = self.route.clone();
         let greeting = greeting();
         let yt_playlists = if route == Route::Playlists { self.ytm_library_playlists() } else { Vec::new() };
+        let overlay_entries = match route {
+            Route::Playlist(pl) => self.overlay_entries(pl),
+            _ => Vec::new(),
+        };
         // A YouTube album/artist/playlist page is drawn once its page arrived.
         if let Some(key) = self.ytm_detail_key(&route) {
             match self.ytm.pages.get(&key) {
@@ -3698,6 +3765,7 @@ impl PlexdioApp {
                 cached: &self.audio_cached,
                 touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
                 yt_playlists: &yt_playlists,
+                overlay: &overlay_entries,
             };
             use super::views::{detail, library, search};
             // Touch: pages with a header over a track list scroll as a whole (the header would

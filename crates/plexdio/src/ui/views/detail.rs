@@ -210,7 +210,10 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         ui.label(RichText::new("This playlist no longer exists.").color(theme::TEXT_DIM));
         return;
     };
-    let ids: Vec<Id> = lib.playlist_rows(p).into_iter().map(|i| p.items[i]).collect();
+    // Plex entries and this device's YouTube entries, merged (the table rows, and what Play
+    // queues).
+    let rows = crate::ytm::overlay::visible(lib, p, ctx.overlay);
+    let ids: Vec<Id> = crate::ytm::overlay::row_ids(p, ctx.overlay, &rows);
     let total: u64 = ids.iter().filter_map(|t| lib.track(*t)).map(|t| t.duration_ms as u64).sum();
     let yt = crate::ytm::catalog::is_yt(id);
     let kind_label = if yt {

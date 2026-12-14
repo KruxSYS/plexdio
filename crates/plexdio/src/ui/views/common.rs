@@ -240,6 +240,9 @@ pub struct ViewCtx<'a> {
     /// YouTube Music playlists of the signed-in account, listed after the Plex ones on the
     /// Playlists page (empty while YouTube Music is off).
     pub yt_playlists: &'a [Id],
+    /// YouTube entries of the Plex playlist being shown (its local overlay; empty while
+    /// YouTube Music is off).
+    pub overlay: &'a [crate::ytm::overlay::Entry],
 }
 
 /// What the touch layout's views share with the shell.
@@ -411,15 +414,10 @@ pub fn download_button(ui: &mut egui::Ui, ctx: &mut ViewCtx, pins: Vec<crate::ca
 }
 
 /// "New playlist…" and every regular playlist (except `skip`, the one being shown); picking one
-/// adds `ids` to it.
+/// adds `ids` to it. YouTube songs go in as the matching Plex track when there surely is one,
+/// otherwise into the playlist's overlay on this device (see `ytm::overlay`).
 pub fn add_to_playlist_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], skip: Option<Id>) {
     ui.set_min_width(200.0);
-    if ids.iter().any(|id| crate::ytm::catalog::is_yt(*id)) {
-        // TODO(M6, playlist merge): YouTube songs go into Plex playlists (matched, or in the
-        // playlist's local overlay). Until then the menu says so instead of failing.
-        ui.add_enabled(false, egui::Button::new("YouTube songs can't be added to playlists yet"));
-        return;
-    }
     if ui.button("New playlist…").clicked() {
         ctx.actions.push(UiAction::NewPlaylist(ids.to_vec()));
         ui.close();
