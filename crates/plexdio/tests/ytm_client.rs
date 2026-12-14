@@ -179,6 +179,8 @@ fn live_song_downloads_through_the_cache_quickly() {
         )
         .unwrap();
     let song = page.songs().next().expect("a song").clone();
+    // Test scaffolding: a per-process folder for this test's PLEXDIO_HOME, deleted first.
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir
     let dir = std::env::temp_dir().join(format!("plexdio-live-yt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cache = AudioCache::new(dir.clone(), 1 << 30, true);

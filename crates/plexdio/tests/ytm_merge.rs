@@ -88,6 +88,8 @@ impl Harness {
 }
 
 fn home(tag: &str) -> PathBuf {
+    // Test scaffolding: a per-process folder for this test's PLEXDIO_HOME, deleted first.
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir
     std::env::temp_dir().join(format!("plexdio-ytmerge-{tag}-{}", std::process::id()))
 }
 

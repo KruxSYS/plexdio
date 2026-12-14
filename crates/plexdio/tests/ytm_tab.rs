@@ -76,6 +76,8 @@ impl Harness {
 
 /// Signed in to the mock Plex with its Music library open; YouTube at the same mock.
 fn open(config: Config, tag: &str, mock: &MockServer) -> Harness {
+    // Test scaffolding: a per-process folder for this test's PLEXDIO_HOME, deleted first.
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir
     let home = std::env::temp_dir().join(format!("plexdio-ytmtab-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("PLEXDIO_HOME", &home);
