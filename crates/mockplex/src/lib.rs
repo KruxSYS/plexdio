@@ -7,6 +7,7 @@
 
 pub mod library;
 pub mod releases;
+pub mod ytm;
 
 use library::{Album, Artist, Library, Track, AUDIO};
 use serde_json::{json, Value};
@@ -41,6 +42,8 @@ pub struct MockConfig {
     pub verbose: bool,
     /// Broken audio responses to serve (see [`Faults`]).
     pub faults: Faults,
+    /// YouTube Music mock failure injection (see [`ytm::YtFaults`]).
+    pub ytm: ytm::YtFaults,
 }
 
 /// A 200 response that is not audio, as a misbehaving server or transcoder might send.
@@ -110,6 +113,7 @@ impl Default for MockConfig {
             sonic: true,
             verbose: false,
             faults: Faults::default(),
+            ytm: ytm::YtFaults::default(),
         }
     }
 }
@@ -181,6 +185,8 @@ pub struct State {
     pub play_queues: HashMap<u64, Vec<u64>>,
     /// Failure injection for audio requests.
     pub faults: Faults,
+    /// YouTube Music mock state and failure injection.
+    pub ytm: ytm::YtFaults,
 }
 
 pub struct MockServer {
@@ -203,8 +209,10 @@ impl MockServer {
             None => Library::fixture(),
         };
         let faults = config.faults.clone();
+        let ytm = config.ytm.clone();
         let state = Arc::new(Mutex::new(State {
             faults,
+            ytm,
             config,
             library,
             pins: HashMap::new(),
@@ -259,6 +267,11 @@ impl MockServer {
         let out = f(&mut state.library);
         state.library.reindex();
         out
+    }
+
+    /// Read or change the YouTube Music mock's failure injection and counters.
+    pub fn with_ytm<R>(&self, f: impl FnOnce(&mut ytm::YtFaults) -> R) -> R {
+        f(&mut self.state.lock().unwrap().ytm)
     }
 
     /// Read or change the failure injection.
@@ -348,7 +361,7 @@ fn header(req: &Request, name: &str) -> Option<String> {
         .map(|h| h.value.as_str().to_string())
 }
 
-fn handle(req: Request, state: &Arc<Mutex<State>>) {
+fn handle(mut req: Request, state: &Arc<Mutex<State>>) {
     let url = req.url().to_string();
     let (path, q) = url.split_once('?').unwrap_or((&url, ""));
     let path = urlencoding::decode(path).map(|p| p.into_owned()).unwrap_or_else(|_| path.to_string());
@@ -363,6 +376,15 @@ fn handle(req: Request, state: &Arc<Mutex<State>>) {
             println!("{method} {path} {q}");
         }
         st.requests.push(LoggedRequest { method: method.to_string(), path: path.clone(), query: query.clone() });
+    }
+    if path.starts_with("/youtubei/") || path.starts_with("/ytm/") {
+        let mut body = Vec::new();
+        let _ = req.as_reader().take(1 << 20).read_to_end(&mut body);
+        let headers: HashMap<String, String> =
+            req.headers().iter().map(|h| (h.field.as_str().as_str().to_ascii_lowercase(), h.value.as_str().to_string())).collect();
+        let resp = ytm::route(&mut state.lock().unwrap(), &path, &body, &headers, range.as_deref()).unwrap_or_else(|| status(404));
+        let _ = req.respond(resp);
+        return;
     }
     let resp = match (target, path.starts_with("/player/")) {
         (Some(t), true) => player_route(state, &t, &path, &query, token.as_deref()),
@@ -796,20 +818,22 @@ fn mime_for(container: &str) -> &'static str {
     }
 }
 
-fn serve_bytes(bytes: &'static [u8], mime: &str, range: Option<&str>) -> Resp {
+fn serve_bytes(bytes: &[u8], mime: &str, range: Option<&str>) -> Resp {
     let total = bytes.len();
-    let start = range
-        .and_then(|r| r.strip_prefix("bytes="))
-        .and_then(|r| r.split('-').next())
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|s| *s < total);
-    match start {
-        Some(s) => bytes_resp(
+    // `bytes=a-` or `bytes=a-b` (inclusive end, clamped to the file).
+    let parsed = range.and_then(|r| r.strip_prefix("bytes=")).and_then(|r| {
+        let (a, b) = r.split_once('-')?;
+        let a = a.parse::<usize>().ok().filter(|a| *a < total)?;
+        let b = b.parse::<usize>().ok().map_or(total - 1, |b| b.min(total - 1));
+        (b >= a).then_some((a, b))
+    });
+    match parsed {
+        Some((s, e)) => bytes_resp(
             206,
             mime,
-            bytes[s..].to_vec(),
+            bytes[s..=e].to_vec(),
             vec![
-                Header::from_bytes("Content-Range", format!("bytes {s}-{}/{total}", total - 1)).unwrap(),
+                Header::from_bytes("Content-Range", format!("bytes {s}-{e}/{total}")).unwrap(),
                 Header::from_bytes("Accept-Ranges", "bytes").unwrap(),
             ],
         ),

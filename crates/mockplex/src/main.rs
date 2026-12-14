@@ -1,6 +1,10 @@
 //! `mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic]
 //!           [--manual-approve] [--quiet] [--bad-part ID[:html|empty|garbage]]
-//!           [--bad-transcode ID[:html|empty|garbage]] [--sticky-transcode-sessions] [--strict-sessions]`
+//!           [--bad-transcode ID[:html|empty|garbage]] [--sticky-transcode-sessions] [--strict-sessions]
+//!           [--ytm-expired] [--ytm-bad-video ID] [--ytm-no-140 ID] [--ytm-dead-client NAME]`
+//!
+//! The same listener also serves a mock YouTube Music (InnerTube) catalogue: start Plexdio with
+//! `--ytm-url http://HOST:PORT` and sign in with the cookie `mockplex::ytm::COOKIE`.
 //!
 //! The fault flags serve broken audio (status 200, not audio) for one track, to reproduce
 //! playback failures; see `mockplex::Faults`.
@@ -39,9 +43,19 @@ fn main() {
             }
             "--sticky-transcode-sessions" => cfg.faults.sticky_sessions = true,
             "--strict-sessions" => cfg.faults.strict_sessions = true,
+            "--ytm-expired" => cfg.ytm.expired = true,
+            "--ytm-bad-video" => {
+                cfg.ytm.bad_videos.insert(args.next().expect("--ytm-bad-video ID"));
+            }
+            "--ytm-no-140" => {
+                cfg.ytm.no_140.insert(args.next().expect("--ytm-no-140 ID"));
+            }
+            "--ytm-dead-client" => {
+                cfg.ytm.dead_clients.insert(args.next().expect("--ytm-dead-client NAME"));
+            }
             "--releases" => releases = Some(args.next().expect("--releases DIR").into()),
             "-h" | "--help" => {
-                println!("mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic] [--manual-approve] [--quiet] [--bad-part ID[:KIND]] [--bad-transcode ID[:KIND]] [--sticky-transcode-sessions] [--strict-sessions] | --releases DIR [--port N] [--bind ADDR]");
+                println!("mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic] [--manual-approve] [--quiet] [--bad-part ID[:KIND]] [--bad-transcode ID[:KIND]] [--sticky-transcode-sessions] [--strict-sessions] [--ytm-expired] [--ytm-bad-video ID] [--ytm-no-140 ID] [--ytm-dead-client NAME] | --releases DIR [--port N] [--bind ADDR]");
                 return;
             }
             other => {
@@ -60,6 +74,7 @@ fn main() {
     }
     let server = MockServer::start(cfg).expect("failed to start mock server");
     println!("mockplex listening on {}  (user token: {}, server token: {})", server.url, mockplex::USER_TOKEN, mockplex::SERVER_TOKEN);
+    println!("mock YouTube Music: --ytm-url {}  (cookie: {})", server.url, mockplex::ytm::COOKIE);
     loop {
         std::thread::park();
     }
