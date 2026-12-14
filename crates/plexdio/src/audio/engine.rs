@@ -2260,6 +2260,11 @@ mod tests {
             let mut core = core_with(cache.clone());
             let queue = vec![part(&mock, "plex one", 30001, "gapless_a.flac"), yt("yt song", "ytMockSong1"), part(&mock, "plex two", 30002, "gapless_b.flac")];
             core.handle(Command::PlayPlaylist(queue, 0));
+            // This sink decodes instantly, so the 3 s first song could end before the YouTube
+            // song's prefetch finished resolving it; the engine would then open it again and
+            // YouTube be asked twice. In real time the prefetch has the whole first song, so
+            // wait for it like playback would.
+            core.wait_prefetch();
             assert_eq!(run(&mut core), ["plex one", "yt song", "plex two"], "{:?}", core.error);
             assert!(core.error.is_none());
             // Resolved once, downloaded with bounded ranges, and kept in the shared cache.
