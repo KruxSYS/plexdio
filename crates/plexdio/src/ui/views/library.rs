@@ -777,7 +777,9 @@ pub fn playlists_view(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
                     "Playlist".into()
                 }
             } else {
-                format!("{}{} tracks · {}", if p.smart { "Smart · " } else { "" }, p.leaf_count, fmt_long_duration(p.duration_ms))
+                // Plex entries plus this device's YouTube entries, like the playlist page.
+                let (n, ms) = ctx.overlay_totals.get(&p.id).copied().unwrap_or((0, 0));
+                format!("{}{} tracks · {}", if p.smart { "Smart · " } else { "" }, p.leaf_count + n, fmt_long_duration(p.duration_ms + ms))
             }
         })
         .collect();

@@ -3729,6 +3729,7 @@ impl PlexdioApp {
         let route = self.route.clone();
         let greeting = greeting();
         let yt_playlists = if route == Route::Playlists { self.ytm_library_playlists() } else { Vec::new() };
+        let overlay_totals = if route == Route::Playlists { self.overlay_totals() } else { Default::default() };
         let overlay_entries = match route {
             Route::Playlist(pl) => self.overlay_entries(pl),
             _ => Vec::new(),
@@ -3779,6 +3780,7 @@ impl PlexdioApp {
                 touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
                 yt_playlists: &yt_playlists,
                 overlay: &overlay_entries,
+                overlay_totals: &overlay_totals,
             };
             use super::views::{detail, library, search};
             // Touch: pages with a header over a track list scroll as a whole (the header would

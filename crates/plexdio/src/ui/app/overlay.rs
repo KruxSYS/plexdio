@@ -177,6 +177,31 @@ impl PlexdioApp {
         self.overlay_set(pl, again);
     }
 
+    /// Per Plex playlist, the YouTube songs (count, duration) its overlay shows.
+    pub fn overlay_totals(&self) -> std::collections::HashMap<Id, (u32, u64)> {
+        let mut out = std::collections::HashMap::new();
+        let Some(lib) = self.library.as_ref() else {
+            return out;
+        };
+        for p in &lib.playlists {
+            let entries = self.overlay_entries(p.id);
+            let shown: Vec<_> = entries
+                .iter()
+                .filter_map(|e| lib.track(overlay::track_id(e)))
+                .collect();
+            if !shown.is_empty() {
+                out.insert(
+                    p.id,
+                    (
+                        shown.len() as u32,
+                        shown.iter().map(|t| t.duration_ms as u64).sum(),
+                    ),
+                );
+            }
+        }
+        out
+    }
+
     /// A playlist was created with YouTube songs waiting for it.
     pub(super) fn overlay_created(&mut self, pl: Id) {
         let Some(songs) = self.pending_overlay.take() else {

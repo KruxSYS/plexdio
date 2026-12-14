@@ -251,6 +251,8 @@ fn an_unmatched_song_stays_in_the_overlay_through_resync_and_restart() {
     assert_eq!(at, rows.len() - 1, "added at the end");
     assert!(matches!(rows[at], Row::Yt(_)));
     assert_eq!(playlist_writes(&mock), 0, "nothing sent to the server");
+    // The Playlists page counts it with the Plex entries.
+    assert_eq!(h.app.overlay_totals().get(&PL).copied(), Some((1, 8_000)));
     assert!(std::fs::read_to_string(overlay_file())
         .unwrap()
         .contains("ytMockSong1"));

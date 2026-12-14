@@ -243,6 +243,9 @@ pub struct ViewCtx<'a> {
     /// YouTube entries of the Plex playlist being shown (its local overlay; empty while
     /// YouTube Music is off).
     pub overlay: &'a [crate::ytm::overlay::Entry],
+    /// YouTube songs (count, duration ms) each Plex playlist holds in its overlay, for the
+    /// Playlists page's counts (empty while YouTube Music is off).
+    pub overlay_totals: &'a std::collections::HashMap<Id, (u32, u64)>,
 }
 
 /// What the touch layout's views share with the shell.
@@ -316,6 +319,22 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Text that is clipped with an ellipsis to `width`.
+/// The small square "YouTube" label (Playlists cards, YouTube rows of a Plex playlist), drawn
+/// with its left edge at `left` and centred on `left.y`. Returns its width.
+pub fn badge_chip(ui: &egui::Ui, left: egui::Pos2, text: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(11.0), theme::TEXT);
+    let size = galley.size() + egui::vec2(10.0, 4.0);
+    let chip = Rect::from_min_size(egui::pos2(left.x, left.y - size.y / 2.0), size);
+    ui.painter().rect(chip, 0.0, theme::SIDEBAR, egui::Stroke::new(1.0, theme::LINE_2), egui::StrokeKind::Inside);
+    ui.painter().galley(chip.min + egui::vec2(5.0, 2.0), galley, theme::TEXT);
+    size.x
+}
+
+/// A YouTube Music song shown among Plex entries (a Plex playlist's local overlay) is labelled.
+fn yt_row_badge(opts: &TableOpts, id: Id) -> bool {
+    opts.playlist.is_some() && crate::ytm::catalog::is_yt(id)
+}
+
 pub fn clipped(ui: &egui::Ui, pos: egui::Pos2, text: &str, size: f32, color: Color32, width: f32, align: Align2) {
     let galley = ui.painter().layout(
         text.to_string(),
@@ -376,7 +395,8 @@ pub fn play_buttons(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], radio: Opt
 /// Download toggle for a collection: shows progress while its songs download and turns accent
 /// once all of them are on this computer. `pins` are what it keeps offline, `ids` its songs.
 pub fn download_button(ui: &mut egui::Ui, ctx: &mut ViewCtx, pins: Vec<crate::cache::offline::Pin>, ids: &[Id]) {
-    if ids.is_empty() {
+    // Nothing downloadable (empty, or only YouTube Music songs).
+    if ids.iter().all(|id| crate::ytm::catalog::is_yt(*id)) {
         return;
     }
     let pinned = !pins.is_empty() && pins.iter().all(|p| ctx.offline.pinned(*p));
@@ -550,7 +570,8 @@ pub fn track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: TableOp
     let title_color = if playing { theme::ACCENT } else { theme::TEXT };
     if opts.artist {
         clipped(ui, egui::pos2(x, cy - 9.0), &t.title, 14.5, title_color, title_w, Align2::LEFT_CENTER);
-        clipped(ui, egui::pos2(x, cy + 10.0), t.display_artist(), 12.5, theme::TEXT_DIM, title_w, Align2::LEFT_CENTER);
+        let bw = if yt_row_badge(&opts, id) { badge_chip(ui, egui::pos2(x, cy + 10.0), "YouTube") + 6.0 } else { 0.0 };
+        clipped(ui, egui::pos2(x + bw, cy + 10.0), t.display_artist(), 12.5, theme::TEXT_DIM, (title_w - bw).max(20.0), Align2::LEFT_CENTER);
     } else {
         clipped(ui, egui::pos2(x, cy), &t.title, 14.5, title_color, title_w, Align2::LEFT_CENTER);
     }
@@ -661,7 +682,8 @@ fn touch_track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: Table
     if ctx.offline.has(id) {
         sub = format!("↓ {sub}");
     }
-    clipped(ui, egui::pos2(x, cy + 11.0), &sub, 13.0, theme::TEXT_DIM, title_w, Align2::LEFT_CENTER);
+    let bw = if yt_row_badge(&opts, id) { badge_chip(ui, egui::pos2(x, cy + 11.0), "YouTube") + 6.0 } else { 0.0 };
+    clipped(ui, egui::pos2(x + bw, cy + 11.0), &sub, 13.0, theme::TEXT_DIM, (title_w - bw).max(20.0), Align2::LEFT_CENTER);
     if album_w > 0.0 {
         clipped(ui, egui::pos2(text_right + 8.0, cy), &t.album, 13.5, theme::TEXT_DIM, album_w - 8.0, Align2::LEFT_CENTER);
     }
@@ -1020,10 +1042,7 @@ pub fn card(ui: &mut egui::Ui, art: &mut ArtCache, item: CardItem, round: bool, 
     let art_rect = Rect::from_min_size(rect.min + egui::vec2(pad, pad), egui::vec2(width - 2.0 * pad, width - 2.0 * pad));
     art.paint(ui, art_rect, item.thumb, item.seed, if round { Shape::Circle } else { Shape::Rounded(theme::RADIUS_U8) });
     if let Some(badge) = item.badge {
-        let galley = ui.painter().layout_no_wrap(badge.to_string(), FontId::proportional(11.0), theme::TEXT);
-        let chip = Rect::from_min_size(art_rect.min + egui::vec2(6.0, 6.0), galley.size() + egui::vec2(10.0, 4.0));
-        ui.painter().rect(chip, 0.0, theme::SIDEBAR, egui::Stroke::new(1.0, theme::LINE_2), egui::StrokeKind::Inside);
-        ui.painter().galley(chip.min + egui::vec2(5.0, 2.0), galley, theme::TEXT);
+        badge_chip(ui, art_rect.min + egui::vec2(6.0, 15.0), badge);
     }
     let tx = rect.left() + pad;
     let ty = art_rect.bottom() + 16.0;

@@ -162,8 +162,12 @@ impl OfflineState {
     }
 
     /// (downloaded, total) of `ids`.
+    /// (downloaded, downloadable) among `ids`. YouTube Music songs (a merged playlist's overlay)
+    /// are never downloaded, so they don't count either way.
     pub fn progress(&self, ids: &[Id]) -> (usize, usize) {
-        (ids.iter().filter(|id| self.has(**id)).count(), ids.len())
+        let plex = ids.iter().filter(|id| !crate::ytm::catalog::is_yt(**id));
+        let total = plex.clone().count();
+        (plex.filter(|id| self.has(**id)).count(), total)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -374,6 +378,18 @@ mod tests {
         left.sort();
         assert_eq!(left, vec!["1.flac", "4.flac.part"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_progress_ignores_youtube_songs() {
+        let mut st = OfflineState::default();
+        st.files.insert(10, ("a".into(), 1));
+        let yt = crate::ytm::catalog::raw_id("v1");
+        // A merged playlist: two Plex songs (one downloaded) and a YouTube one.
+        assert_eq!(st.progress(&[10, yt, 11]), (1, 2));
+        st.files.insert(11, ("b".into(), 1));
+        assert_eq!(st.progress(&[10, yt, 11]), (2, 2), "complete without the YouTube song");
+        assert_eq!(st.progress(&[yt]), (0, 0));
     }
 
     #[test]
