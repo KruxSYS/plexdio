@@ -2271,9 +2271,11 @@ mod tests {
             assert!(cache.cached_ids().contains(&id), "the cache index knows the YouTube song");
             // Played again: a cache hit, no new player call or stream request.
             let streams = mock.with_ytm(|y| y.stream_calls["ytMockSong1"]);
+            let players = mock.requests_to("/youtubei/v1/player").len();
             core.handle(Command::PlayPlaylist(vec![yt("yt song", "ytMockSong1")], 0));
             assert_eq!(run(&mut core), ["yt song"]);
             assert_eq!(mock.with_ytm(|y| (y.player_calls["ytMockSong1"], y.stream_calls["ytMockSong1"])), (1, streams));
+            assert_eq!(mock.requests_to("/youtubei/v1/player").len(), players, "no /player request in the mock log for the cache hit");
             let _ = std::fs::remove_dir_all(dir);
         }
 

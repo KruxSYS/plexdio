@@ -122,7 +122,8 @@ pub fn wanted_tracks(lib: &LibraryModel, pins: &[Pin]) -> Vec<Id> {
             PinKind::Playlist => lib.playlist(id).map(|p| lib.playlist_rows(p).into_iter().map(|r| p.items[r]).collect()).unwrap_or_default(),
             PinKind::Track => lib.track(id).map(|t| vec![t.id]).unwrap_or_default(),
         };
-        out.extend(ids.into_iter().filter(|t| seen.insert(*t)));
+        // YouTube Music songs are never downloaded for offline play (only cached while played).
+        out.extend(ids.into_iter().filter(|t| !crate::ytm::catalog::is_yt(*t) && seen.insert(*t)));
     }
     out
 }
@@ -373,5 +374,23 @@ mod tests {
         left.sort();
         assert_eq!(left, vec!["1.flac", "4.flac.part"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn youtube_songs_are_never_wanted_offline() {
+        let mut lib = LibraryModel::default();
+        let song = crate::ytm::Song { video_id: "v1".into(), title: "T".into(), duration_ms: 8000, ..Default::default() };
+        let yt = lib.ext.add_song(&song);
+        lib.playlists.push(crate::library_model::Playlist {
+            id: 77,
+            title: "Mixed".into(),
+            smart: false,
+            leaf_count: 1,
+            duration_ms: 8000,
+            composite: None,
+            items: vec![yt],
+            item_ids: vec![None],
+        });
+        assert!(wanted_tracks(&lib, &[(PinKind::Track, yt), (PinKind::Playlist, 77)]).is_empty());
     }
 }

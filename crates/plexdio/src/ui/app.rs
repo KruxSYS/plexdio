@@ -1671,6 +1671,14 @@ impl PlexdioApp {
     /// first, then the similar ones. The sonic lookup runs off the UI thread; without a server
     /// (or without Plex Pass) the local artist/genre fallback answers immediately.
     fn start_radio(&mut self, seed: RadioSeed) {
+        let seed_is_yt = match &seed {
+            RadioSeed::Track(id) | RadioSeed::Album(id) | RadioSeed::Artist(id) => crate::ytm::catalog::is_yt(*id),
+        };
+        if seed_is_yt {
+            // Radio is built from the Plex library's similarity data.
+            self.banner = Some(("Radio is only available for songs in your Plex library.".into(), false));
+            return;
+        }
         let Some(lib) = self.library.as_ref() else {
             self.banner = Some(("Open a library first.".into(), true));
             return;
@@ -2382,7 +2390,8 @@ impl PlexdioApp {
     fn set_offline(&mut self, pins: &[crate::cache::offline::Pin], on: bool) {
         let Some(db) = self.db_path.as_ref().and_then(|p| LibraryDb::open(p).ok()) else { return };
         let now = crate::logging::unix_now();
-        for &pin in pins {
+        // Downloads for offline listening are Plex files; YouTube songs only use the audio cache.
+        for &pin in pins.iter().filter(|(_, id)| !crate::ytm::catalog::is_yt(*id)) {
             if let Err(e) = db.set_pin(pin, on, now) {
                 log::warn!("cannot save download pin: {e}");
             }
@@ -2860,6 +2869,10 @@ impl PlexdioApp {
 
     /// Rate a track locally (cache + model) and on the server.
     pub fn rate_track(&mut self, id: crate::library_model::Id, rating: u8) {
+        // Ratings live on the Plex server; YouTube Music songs have none.
+        if crate::ytm::catalog::is_yt(id) {
+            return;
+        }
         let value = (rating > 0).then_some(rating as f64);
         if let Some(l) = &mut self.library {
             l.apply_rating(id, rating as f32);
