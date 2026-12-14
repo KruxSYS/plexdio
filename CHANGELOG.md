@@ -10,6 +10,10 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+YouTube Music, as an optional tab next to your Plex library.
+
 ### Added
 
 - **YouTube Music, optional and off by default** (Settings → YouTube Music). A YouTube Music tab
@@ -21,8 +25,9 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 - **YouTube songs in Plex playlists.** Adding one to a Plex playlist adds the matching Plex track
   when there surely is one; otherwise the song is kept on this device and shown in the playlist,
   labelled YouTube. YouTube playlists are listed on the Playlists page.
-- See [docs/youtube-music.md](docs/youtube-music.md). A live sign-in with a real Google account
-  has not been tested yet.
+- How to sign in, what is cached and the limits: the
+  [YouTube Music guide](https://github.com/KruxSYS/plexdio/blob/main/docs/youtube-music.md). A live
+  sign-in with a real Google account has not been tested yet.
 
 ### Fixed
 
