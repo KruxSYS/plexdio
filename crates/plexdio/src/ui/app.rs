@@ -855,6 +855,7 @@ impl PlexdioApp {
             Ok(()) => {
                 log::info!("library cache cleared");
                 self.library = Some(LibraryModel::default());
+                self.ytm_clear_cache();
                 self.mixes = Mixes::default();
                 self.mixes_dirty = true;
                 self.banner = Some(("Library cache cleared.".into(), false));

@@ -76,6 +76,25 @@ pub fn ytm_status_text(status: &YtStatus) -> (String, String) {
     }
 }
 
+impl PlexdioApp {
+    /// Empty the YouTube page/song cache (with the library cache). The worker owns the open
+    /// database while the feature is on; otherwise the files are simply removed.
+    pub(super) fn ytm_clear_cache(&mut self) {
+        match &self.ytm.service {
+            Some(s) => s.request(Request::ClearCache),
+            None => {
+                let db = catalog_db_path();
+                for ext in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
+                }
+            }
+        }
+        if let Some(lib) = self.library.as_mut() {
+            lib.ext.clear();
+        }
+    }
+}
+
 /// Path of the YouTube page/song cache (cleared with the rest of the cache).
 pub fn catalog_db_path() -> std::path::PathBuf {
     crate::paths::cache_dir().join("ytm.sqlite")
@@ -335,7 +354,11 @@ impl PlexdioApp {
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
-            ui.label(RichText::new(format!("Only the cookie is kept, in {store}, and it is only sent to YouTube.")).size(12.0).color(theme::TEXT_DIM));
+            let place = match store {
+                "file" => "a file only you can read",
+                other => other,
+            };
+            ui.label(RichText::new(format!("Only the cookie is saved (in {place}), and it is only ever sent to YouTube.")).size(12.0).color(theme::TEXT_DIM));
             if let Some(e) = &d.error {
                 ui.add(egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
             }

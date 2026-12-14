@@ -18,6 +18,8 @@ pub enum Request {
     /// The next part of a long page.
     More { key: String, token: String },
     Search(String),
+    /// Empty the page/song cache ("Clear" in Settings → Storage). No response.
+    ClearCache,
 }
 
 /// What comes back.
@@ -73,6 +75,13 @@ impl Service {
                     Request::Search(query) => {
                         let result = worker.search(&query, None);
                         Response::Search { query, result }
+                    }
+                    Request::ClearCache => {
+                        if let Some(db) = &db {
+                            db.clear();
+                            log::info!("youtube page cache cleared");
+                        }
+                        continue;
                     }
                 };
                 if let Some(e) = match &resp {
