@@ -110,17 +110,23 @@ pub struct Page {
 
 impl Page {
     pub fn songs(&self) -> impl Iterator<Item = &Song> {
-        self.sections.iter().flat_map(|s| s.items.iter()).filter_map(|i| match i {
-            Item::Song(s) => Some(s),
-            Item::Card(_) => None,
-        })
+        self.sections
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .filter_map(|i| match i {
+                Item::Song(s) => Some(s),
+                Item::Card(_) => None,
+            })
     }
 
     pub fn cards(&self) -> impl Iterator<Item = &Card> {
-        self.sections.iter().flat_map(|s| s.items.iter()).filter_map(|i| match i {
-            Item::Card(c) => Some(c),
-            Item::Song(_) => None,
-        })
+        self.sections
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .filter_map(|i| match i {
+                Item::Card(c) => Some(c),
+                Item::Song(_) => None,
+            })
     }
 }
 

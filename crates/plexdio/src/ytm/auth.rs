@@ -22,7 +22,9 @@ pub fn parse_cookie(pasted: &str) -> Result<String, &'static str> {
     for (i, _) in s.match_indices(['\'', '"']) {
         let quote = &s[i..i + 1];
         let rest = &s[i + 1..];
-        let Some(end) = rest.find(quote) else { continue };
+        let Some(end) = rest.find(quote) else {
+            continue;
+        };
         let inner = &rest[..end];
         let before = s[..i].trim_end();
         if let Some(v) = strip_name(inner) {
@@ -64,7 +66,9 @@ pub fn parse_cookie(pasted: &str) -> Result<String, &'static str> {
 
 fn strip_name(line: &str) -> Option<&str> {
     let (name, value) = line.split_once(':')?;
-    name.trim().eq_ignore_ascii_case("cookie").then(|| value.trim())
+    name.trim()
+        .eq_ignore_ascii_case("cookie")
+        .then(|| value.trim())
 }
 
 /// The `SAPISID` (or `__Secure-3PAPISID`) value of a cookie.
@@ -91,7 +95,10 @@ pub fn sapisidhash(sapisid: &str, origin: &str, unix_secs: u64) -> String {
 
 /// The `Authorization` header for a cookie, at the current time.
 pub fn authorization(cookie: &str) -> Option<String> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     sapisid(cookie).map(|s| sapisidhash(s, ORIGIN, now))
 }
 
@@ -115,7 +122,8 @@ pub fn redact(s: &str, cookie: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    const C: &str = "SID=abc; HSID=def; SAPISID=sapi/xyz; __Secure-3PAPISID=sapi/xyz; LOGIN_INFO=AFmmF2s";
+    const C: &str =
+        "SID=abc; HSID=def; SAPISID=sapi/xyz; __Secure-3PAPISID=sapi/xyz; LOGIN_INFO=AFmmF2s";
 
     #[test]
     fn raw_cookie() {
@@ -159,7 +167,10 @@ mod tests {
     fn hash_matches_the_reference() {
         // Python: hashlib.sha1(b"1700000000 abc https://music.youtube.com").hexdigest(), the same
         // input ytmusicapi's get_authorization hashes.
-        assert_eq!(sapisidhash("abc", ORIGIN, 1_700_000_000), "SAPISIDHASH 1700000000_2f3ec011e870f3fbd0238c090c2062c208cead32");
+        assert_eq!(
+            sapisidhash("abc", ORIGIN, 1_700_000_000),
+            "SAPISIDHASH 1700000000_2f3ec011e870f3fbd0238c090c2062c208cead32"
+        );
     }
 
     #[test]

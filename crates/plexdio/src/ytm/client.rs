@@ -16,7 +16,8 @@ use std::time::Duration;
 /// The YouTube Music web client version sent with metadata calls (December 2026).
 pub const WEB_REMIX_VERSION: &str = "1.20261201.01.00";
 /// A current desktop browser; metadata calls look like the web app's own.
-pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+pub const BROWSER_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
 /// Where the calls go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +30,19 @@ pub struct Endpoints {
 
 impl Endpoints {
     pub fn live() -> Self {
-        Self { music: "https://music.youtube.com".into(), www: "https://www.youtube.com".into() }
+        Self {
+            music: "https://music.youtube.com".into(),
+            www: "https://www.youtube.com".into(),
+        }
     }
 
     /// One base for everything (mockplex).
     pub fn single(base: &str) -> Self {
         let base = base.trim_end_matches('/').to_string();
-        Self { music: base.clone(), www: base }
+        Self {
+            music: base.clone(),
+            www: base,
+        }
     }
 }
 
@@ -57,7 +64,12 @@ pub fn agent(timeout: Duration) -> ureq::Agent {
 
 impl YtClient {
     pub fn new(endpoints: Endpoints, cookie: Option<String>) -> Self {
-        Self { agent: agent(Duration::from_secs(20)), endpoints, cookie: RwLock::new(cookie), visitor: Mutex::new(None) }
+        Self {
+            agent: agent(Duration::from_secs(20)),
+            endpoints,
+            cookie: RwLock::new(cookie),
+            visitor: Mutex::new(None),
+        }
     }
 
     pub fn set_cookie(&self, cookie: Option<String>) {
@@ -75,7 +87,11 @@ impl YtClient {
     }
 
     fn post(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value> {
-        let mut req = self.agent.post(url).header("Content-Type", "application/json").header("Accept", "application/json");
+        let mut req = self
+            .agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json");
         for (k, v) in headers {
             req = req.header(*k, v.as_str());
         }
@@ -85,7 +101,12 @@ impl YtClient {
         })?;
         let status = resp.status().as_u16();
         let mut bytes = Vec::new();
-        resp.into_body().into_with_config().limit(32 * 1024 * 1024).reader().read_to_end(&mut bytes).map_err(|e| YtError::Network(e.to_string()))?;
+        resp.into_body()
+            .into_with_config()
+            .limit(32 * 1024 * 1024)
+            .reader()
+            .read_to_end(&mut bytes)
+            .map_err(|e| YtError::Network(e.to_string()))?;
         match status {
             200..=299 => serde_json::from_slice(&bytes).map_err(|e| YtError::Parse(e.to_string())),
             401 if self.signed_in() => Err(YtError::SignedOut),
@@ -123,7 +144,10 @@ impl YtClient {
             headers.push(("X-Goog-AuthUser", "0".into()));
             headers.push(("X-Origin", auth::ORIGIN.into()));
         }
-        let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false{query}", self.endpoints.music);
+        let url = format!(
+            "{}/youtubei/v1/{endpoint}?prettyPrint=false{query}",
+            self.endpoints.music
+        );
         let v = self.post(&url, &headers, &body)?;
         self.remember_visitor(&v);
         if cookie.is_some() && parse::logged_in(&v) == Some(false) {
@@ -133,13 +157,19 @@ impl YtClient {
     }
 
     pub fn browse(&self, browse_id: &str) -> Result<Page> {
-        self.music("browse", json!({ "browseId": browse_id }), "").map(|v| parse::page(&v))
+        self.music("browse", json!({ "browseId": browse_id }), "")
+            .map(|v| parse::page(&v))
     }
 
     /// The next page of a long list.
     pub fn continuation(&self, token: &str) -> Result<Page> {
         let t = urlencoding::encode(token);
-        self.music("browse", json!({ "continuation": token }), &format!("&ctoken={t}&continuation={t}&type=next")).map(|v| parse::page(&v))
+        self.music(
+            "browse",
+            json!({ "continuation": token }),
+            &format!("&ctoken={t}&continuation={t}&type=next"),
+        )
+        .map(|v| parse::page(&v))
     }
 
     /// Search; `params` narrows it (e.g. songs only), `None` searches everything.
@@ -180,7 +210,8 @@ impl YtClient {
     /// these clients don't take one, and streams don't need it.
     pub fn player(&self, client: &ClientDef, video_id: &str) -> Result<Value> {
         let visitor = self.visitor()?;
-        let mut c = json!({ "clientName": client.name, "clientVersion": client.version, "hl": "en" });
+        let mut c =
+            json!({ "clientName": client.name, "clientVersion": client.version, "hl": "en" });
         for (k, v) in client.device {
             c[*k] = json!(v);
         }
@@ -201,6 +232,13 @@ impl YtClient {
             ("X-Goog-Visitor-Id", visitor),
             ("Origin", "https://www.youtube.com".to_string()),
         ];
-        self.post(&format!("{}/youtubei/v1/player?prettyPrint=false", self.endpoints.www), &headers, &body)
+        self.post(
+            &format!(
+                "{}/youtubei/v1/player?prettyPrint=false",
+                self.endpoints.www
+            ),
+            &headers,
+            &body,
+        )
     }
 }

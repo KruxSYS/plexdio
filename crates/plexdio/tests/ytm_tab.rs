@@ -29,7 +29,13 @@ struct Harness {
 
 impl Harness {
     fn frame(&mut self) {
-        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))), ..Default::default() };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1180.0, 760.0),
+            )),
+            ..Default::default()
+        };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.ui(ui));
         out.textures_delta.clear();
@@ -55,7 +61,12 @@ impl Harness {
     /// Wait for a page of the tab to arrive.
     fn page(&mut self, key: &str) -> plexdio::ytm::catalog::PageView {
         let k = key.to_string();
-        self.until(&format!("page {key}"), 15, move |a| matches!(a.ytm.pages.get(&k), Some(PageState::Ready(_) | PageState::Failed(_))));
+        self.until(&format!("page {key}"), 15, move |a| {
+            matches!(
+                a.ytm.pages.get(&k),
+                Some(PageState::Ready(_) | PageState::Failed(_))
+            )
+        });
         match self.app.ytm.pages.get(key) {
             Some(PageState::Ready(v)) => v.clone(),
             other => panic!("page {key}: {other:?}"),
@@ -68,34 +79,55 @@ fn open(config: Config, tag: &str, mock: &MockServer) -> Harness {
     let home = std::env::temp_dir().join(format!("plexdio-ytmtab-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("PLEXDIO_HOME", &home);
-    let opts = LaunchOptions { plex_tv_url: Some(mock.url.clone()), no_browser: true, update_url: None, layout: LayoutMode::Desktop, ytm_url: Some(mock.url.clone()) };
+    let opts = LaunchOptions {
+        plex_tv_url: Some(mock.url.clone()),
+        no_browser: true,
+        update_url: None,
+        layout: LayoutMode::Desktop,
+        ytm_url: Some(mock.url.clone()),
+    };
     let ctx = egui::Context::default();
     let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
     let app = PlexdioApp::new(&ctx, config, opts, store);
     let mut h = Harness { ctx, app };
     h.frame();
     h.app.start_login();
-    h.until("the server list", 20, |a| a.screen == Screen::ServerSelect && a.servers.iter().any(|s| matches!(s.sections, Some(Ok(_)))));
+    h.until("the server list", 20, |a| {
+        a.screen == Screen::ServerSelect
+            && a.servers.iter().any(|s| matches!(s.sections, Some(Ok(_))))
+    });
     let (server, section) = h
         .app
         .servers
         .iter()
         .find_map(|s| match &s.sections {
-            Some(Ok(secs)) => secs.iter().find(|d| d.title.as_deref() == Some("Music")).map(|d| (s.res.client_identifier.clone(), d.clone())),
+            Some(Ok(secs)) => secs
+                .iter()
+                .find(|d| d.title.as_deref() == Some("Music"))
+                .map(|d| (s.res.client_identifier.clone(), d.clone())),
             _ => None,
         })
         .expect("the mock's Music library");
     h.app.open_library(&server, section);
-    h.until("the library", 20, |a| a.screen == Screen::Main && a.library.as_ref().is_some_and(|l| !l.is_empty()));
+    h.until("the library", 20, |a| {
+        a.screen == Screen::Main && a.library.as_ref().is_some_and(|l| !l.is_empty())
+    });
     h
 }
 
 fn mock() -> MockServer {
-    MockServer::start(MockConfig { verbose: false, ..MockConfig::default() }).unwrap()
+    MockServer::start(MockConfig {
+        verbose: false,
+        ..MockConfig::default()
+    })
+    .unwrap()
 }
 
 fn youtube_requests(mock: &MockServer) -> usize {
-    mock.requests().iter().filter(|r| r.path.starts_with("/youtubei/") || r.path.starts_with("/ytm/")).count()
+    mock.requests()
+        .iter()
+        .filter(|r| r.path.starts_with("/youtubei/") || r.path.starts_with("/ytm/"))
+        .count()
 }
 
 /// YouTube Music on, signed in (or not) with the mock's cookie.
@@ -107,7 +139,9 @@ fn turn_on(h: &mut Harness, signed_in: bool) {
     h.app.ytm.store = store;
     h.app.set_ytm_enabled(true);
     if signed_in {
-        h.until("the sign-in check", 15, |a| matches!(a.ytm.status, plexdio::ui::app::ytm::YtStatus::SignedIn(_)));
+        h.until("the sign-in check", 15, |a| {
+            matches!(a.ytm.status, plexdio::ui::app::ytm::YtStatus::SignedIn(_))
+        });
     }
 }
 
@@ -116,34 +150,73 @@ fn the_tab_is_hidden_and_silent_while_off() {
     let _g = serial();
     let mock = mock();
     let mut h = open(Config::default(), "off", &mock);
-    let has_tab = |a: &PlexdioApp, touch: bool| a.nav_entries(touch).iter().any(|(r, _, _)| matches!(r, Route::YouTube(_)));
-    assert!(!has_tab(&h.app, false) && !has_tab(&h.app, true), "no YouTube entry in the sidebar or the touch bar");
+    let has_tab = |a: &PlexdioApp, touch: bool| {
+        a.nav_entries(touch)
+            .iter()
+            .any(|(r, _, _)| matches!(r, Route::YouTube(_)))
+    };
+    assert!(
+        !has_tab(&h.app, false) && !has_tab(&h.app, true),
+        "no YouTube entry in the sidebar or the touch bar"
+    );
     h.app.navigate(Route::YouTube(YtTab::Home));
-    assert_eq!(h.app.route, Route::Home, "the YouTube tab can't be opened while off");
+    assert_eq!(
+        h.app.route,
+        Route::Home,
+        "the YouTube tab can't be opened while off"
+    );
     h.app.act(UiAction::YtSearch("static".into()));
     h.run_for(1.0);
     assert_eq!(h.app.route, Route::Home);
     assert!(h.app.ytm.pages.is_empty());
-    assert_eq!(youtube_requests(&mock), 0, "nothing reached YouTube while off");
+    assert_eq!(
+        youtube_requests(&mock),
+        0,
+        "nothing reached YouTube while off"
+    );
 
     // Turning it off while on the tab (or one of its pages) goes back to Home.
     turn_on(&mut h, false);
-    assert!(has_tab(&h.app, false) && has_tab(&h.app, true), "the entry shows once it is on");
+    assert!(
+        has_tab(&h.app, false) && has_tab(&h.app, true),
+        "the entry shows once it is on"
+    );
     h.app.navigate(Route::YouTube(YtTab::Home));
     let view = h.page(yview::HOME);
-    let album = view.sections.iter().flat_map(|s| s.entries.iter()).find_map(|e| match e {
-        plexdio::ytm::catalog::Entry::Album(id) => Some(*id),
-        _ => None,
-    });
-    h.app.navigate(Route::Album(album.expect("an album on Home")));
+    let album = view
+        .sections
+        .iter()
+        .flat_map(|s| s.entries.iter())
+        .find_map(|e| match e {
+            plexdio::ytm::catalog::Entry::Album(id) => Some(*id),
+            _ => None,
+        });
+    h.app
+        .navigate(Route::Album(album.expect("an album on Home")));
     h.app.set_ytm_enabled(false);
     assert_eq!(h.app.route, Route::Home);
     assert!(!has_tab(&h.app, false) && !has_tab(&h.app, true));
-    assert!(h.app.history.iter().all(|r| !matches!(r, Route::YouTube(_)) && !matches!(r, Route::Album(i) if *i < 0)), "{:?}", h.app.history);
+    assert!(
+        h.app
+            .history
+            .iter()
+            .all(|r| !matches!(r, Route::YouTube(_)) && !matches!(r, Route::Album(i) if *i < 0)),
+        "{:?}",
+        h.app.history
+    );
     let before = youtube_requests(&mock);
     h.run_for(0.5);
-    let late: Vec<String> = mock.requests().iter().filter(|r| r.path.starts_with("/youtubei/") || r.path.starts_with("/ytm/")).skip(before).map(|r| r.path.clone()).collect();
-    assert!(late.is_empty(), "YouTube requests after turning it off: {late:?}");
+    let late: Vec<String> = mock
+        .requests()
+        .iter()
+        .filter(|r| r.path.starts_with("/youtubei/") || r.path.starts_with("/ytm/"))
+        .skip(before)
+        .map(|r| r.path.clone())
+        .collect();
+    assert!(
+        late.is_empty(),
+        "YouTube requests after turning it off: {late:?}"
+    );
 }
 
 #[test]
@@ -156,12 +229,21 @@ fn every_sub_tab_fills_from_the_mock() {
     h.app.navigate(Route::YouTube(YtTab::Home));
     let home = h.page(yview::HOME);
     let titles: Vec<&str> = home.sections.iter().map(|s| s.title.as_str()).collect();
-    assert_eq!(titles, ["Quick picks", "Albums for you", "Featured playlists"]);
+    assert_eq!(
+        titles,
+        ["Quick picks", "Albums for you", "Featured playlists"]
+    );
 
     h.app.navigate(Route::YouTube(YtTab::Songs));
     h.page(yview::LIKED_SONGS);
     // All liked songs, the continuation included.
-    h.until("every liked song", 10, |a| a.library.as_ref().unwrap().playlist(raw_id("VLLM")).is_some_and(|p| p.items.len() == mock_ytm::LIKED.len()));
+    h.until("every liked song", 10, |a| {
+        a.library
+            .as_ref()
+            .unwrap()
+            .playlist(raw_id("VLLM"))
+            .is_some_and(|p| p.items.len() == mock_ytm::LIKED.len())
+    });
 
     let count = |h: &mut Harness, tab: YtTab| {
         h.app.navigate(Route::YouTube(tab));
@@ -188,7 +270,10 @@ fn every_sub_tab_fills_from_the_mock() {
     h.page("UCmockNeonHarbour0000001");
     let lib = h.app.library.as_ref().unwrap();
     assert_eq!(lib.artist_track_ids(artist).len(), 4);
-    assert_eq!(lib.ext.artist_albums[&artist], vec![raw_id("MPREb_mockTidalLights")]);
+    assert_eq!(
+        lib.ext.artist_albums[&artist],
+        vec![raw_id("MPREb_mockTidalLights")]
+    );
     h.run_for(0.3);
 }
 
@@ -200,10 +285,18 @@ fn signed_out_library_tabs_ask_to_sign_in() {
     turn_on(&mut h, false);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
-    for tab in [YtTab::Songs, YtTab::Albums, YtTab::Artists, YtTab::Playlists] {
+    for tab in [
+        YtTab::Songs,
+        YtTab::Albums,
+        YtTab::Artists,
+        YtTab::Playlists,
+    ] {
         h.app.navigate(Route::YouTube(tab));
         h.run_for(0.3);
-        assert!(!h.app.ytm.pages.contains_key(yview::tab_key(tab)), "{tab:?} was fetched while signed out");
+        assert!(
+            !h.app.ytm.pages.contains_key(yview::tab_key(tab)),
+            "{tab:?} was fetched while signed out"
+        );
     }
     // The prompt's button opens the M4 sign-in.
     h.app.act(UiAction::YtSignIn);
@@ -217,7 +310,14 @@ fn signed_out_library_tabs_ask_to_sign_in() {
 fn a_youtube_album_opens_and_plays() {
     let _g = serial();
     let mock = mock();
-    let mut h = open(Config { autoplay: false, ..Config::default() }, "album", &mock);
+    let mut h = open(
+        Config {
+            autoplay: false,
+            ..Config::default()
+        },
+        "album",
+        &mock,
+    );
     turn_on(&mut h, false);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
@@ -225,28 +325,57 @@ fn a_youtube_album_opens_and_plays() {
     h.app.navigate(Route::Album(album));
     // The first frame asks for the page and shows the loading state.
     h.frame();
-    assert!(matches!(h.app.ytm.pages.get("MPREb_mockTidalLights"), Some(PageState::Loading)), "{:?}", h.app.ytm.pages.get("MPREb_mockTidalLights"));
+    assert!(
+        matches!(
+            h.app.ytm.pages.get("MPREb_mockTidalLights"),
+            Some(PageState::Loading)
+        ),
+        "{:?}",
+        h.app.ytm.pages.get("MPREb_mockTidalLights")
+    );
     h.page("MPREb_mockTidalLights");
     let ids = h.app.library.as_ref().unwrap().album_track_ids(album);
     assert_eq!(ids.len(), 4);
     // What the album page's play button does.
     h.app.act(UiAction::Play(ids.clone(), 0));
-    h.until("the first song", 20, |a| a.playback.state == PlayState::Playing && a.playback.track.as_ref().is_some_and(|t| t.id == ids[0]));
-    assert_eq!(h.app.playback.track.as_ref().unwrap().title, "Harbour Lights");
-    assert!(mock.with_ytm(|y| y.stream_calls.get("ytMockSong1").copied().unwrap_or(0)) >= 1, "streamed from the mock");
+    h.until("the first song", 20, |a| {
+        a.playback.state == PlayState::Playing
+            && a.playback.track.as_ref().is_some_and(|t| t.id == ids[0])
+    });
+    assert_eq!(
+        h.app.playback.track.as_ref().unwrap().title,
+        "Harbour Lights"
+    );
+    assert!(
+        mock.with_ytm(|y| y.stream_calls.get("ytMockSong1").copied().unwrap_or(0)) >= 1,
+        "streamed from the mock"
+    );
 }
 
 #[test]
 fn a_plex_album_and_a_youtube_song_play_in_order() {
     let _g = serial();
     let mock = mock();
-    let mut h = open(Config { autoplay: false, crossfade_secs: 0.0, ..Config::default() }, "mixed", &mock);
+    let mut h = open(
+        Config {
+            autoplay: false,
+            crossfade_secs: 0.0,
+            ..Config::default()
+        },
+        "mixed",
+        &mock,
+    );
     turn_on(&mut h, false);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
     let lib = h.app.library.as_ref().unwrap();
     // "Continuum": the mock's shortest Plex album (two 3 s tracks).
-    let plex_album = lib.albums.iter().find(|a| &*a.title == "Continuum").expect("Continuum").id;
+    let plex_album = lib
+        .albums
+        .iter()
+        .find(|a| &*a.title == "Continuum")
+        .expect("Continuum")
+        .id;
     let plex = lib.album_track_ids(plex_album);
     assert_eq!(plex.len(), 2);
     let yt = raw_id("ytMockSong5");
@@ -255,14 +384,24 @@ fn a_plex_album_and_a_youtube_song_play_in_order() {
     h.app.act(UiAction::AddToQueue(vec![yt]));
     h.until("the queue", 10, |a| a.playback.queue.len() == 3);
     let queued: Vec<i64> = h.app.playback.queue.iter().map(|q| q.info.id).collect();
-    assert_eq!(queued, [plex[0], plex[1], yt], "one queue, Plex then YouTube");
+    assert_eq!(
+        queued,
+        [plex[0], plex[1], yt],
+        "one queue, Plex then YouTube"
+    );
     // Play through and note the order the songs came on.
     let mut order: Vec<i64> = Vec::new();
     let end = Instant::now() + Duration::from_secs(60);
     while order.len() < 3 {
         assert!(Instant::now() < end, "only {order:?} played");
         h.frame();
-        if let Some(t) = h.app.playback.track.as_ref().filter(|_| h.app.playback.state == PlayState::Playing) {
+        if let Some(t) = h
+            .app
+            .playback
+            .track
+            .as_ref()
+            .filter(|_| h.app.playback.state == PlayState::Playing)
+        {
             if order.last() != Some(&t.id) {
                 order.push(t.id);
             }
@@ -271,7 +410,11 @@ fn a_plex_album_and_a_youtube_song_play_in_order() {
     }
     assert_eq!(order, [plex[0], plex[1], yt]);
     // The YouTube song was never reported to Plex.
-    assert!(mock.requests_to("/:/timeline").iter().all(|r| r.query.get("ratingKey").map(String::as_str) != Some(&yt.to_string())));
+    assert!(mock.requests_to("/:/timeline").iter().all(|r| r
+        .query
+        .get("ratingKey")
+        .map(String::as_str)
+        != Some(&yt.to_string())));
 }
 
 #[test]
@@ -287,12 +430,29 @@ fn youtube_rows_offer_only_the_queue_actions() {
     let lib = h.app.library.as_ref().unwrap();
     let offline = OfflineState::default();
     let yt = raw_id("ytMockSong1");
-    assert!(lib.track(yt).unwrap().album_id < 0, "the song has a (YouTube) album");
-    assert_eq!(track_menu_entries(lib, &offline, yt, None), [Play, PlayNext, AddToQueue, AddToPlaylist, TrackInfo]);
+    assert!(
+        lib.track(yt).unwrap().album_id < 0,
+        "the song has a (YouTube) album"
+    );
+    assert_eq!(
+        track_menu_entries(lib, &offline, yt, None),
+        [Play, PlayNext, AddToQueue, AddToPlaylist, TrackInfo]
+    );
     // A Plex song keeps everything.
     let plex = lib.tracks[0].id;
     let all = track_menu_entries(lib, &offline, plex, None);
-    for e in [Play, PlayNext, AddToQueue, AddToPlaylist, Radio, GoToAlbum, GoToArtist, Download, TrackInfo, Rate] {
+    for e in [
+        Play,
+        PlayNext,
+        AddToQueue,
+        AddToPlaylist,
+        Radio,
+        GoToAlbum,
+        GoToArtist,
+        Download,
+        TrackInfo,
+        Rate,
+    ] {
         assert!(all.contains(&e), "{e:?} missing for a Plex song: {all:?}");
     }
 }
@@ -310,26 +470,60 @@ fn clearing_the_cache_wipes_youtube_pages_covers_and_catalog() {
     let thumbs = h.app.library.as_ref().unwrap().ext.thumbs();
     assert!(!thumbs.is_empty());
     // Covers on disk: `<hash of server|thumb>_<size>.jpg`.
-    let prefixes: Vec<String> = thumbs.iter().map(|t| disk_name(mockplex::SERVER_ID, &ArtKey { thumb: t.clone(), size: 0 }).trim_end_matches("0.jpg").to_string()).collect();
+    let prefixes: Vec<String> = thumbs
+        .iter()
+        .map(|t| {
+            disk_name(
+                mockplex::SERVER_ID,
+                &ArtKey {
+                    thumb: t.clone(),
+                    size: 0,
+                },
+            )
+            .trim_end_matches("0.jpg")
+            .to_string()
+        })
+        .collect();
     let yt_files = || {
         std::fs::read_dir(plexdio::paths::image_cache_dir())
-            .map(|rd| rd.flatten().filter(|e| prefixes.iter().any(|p| e.file_name().to_string_lossy().starts_with(p.as_str()))).count())
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        prefixes
+                            .iter()
+                            .any(|p| e.file_name().to_string_lossy().starts_with(p.as_str()))
+                    })
+                    .count()
+            })
             .unwrap_or(0)
     };
     let end = Instant::now() + Duration::from_secs(15);
     while yt_files() == 0 {
-        assert!(Instant::now() < end, "no YouTube cover reached the disk cache");
+        assert!(
+            Instant::now() < end,
+            "no YouTube cover reached the disk cache"
+        );
         h.run_for(0.2);
     }
     let db_path = plexdio::paths::cache_dir().join("ytm.sqlite");
-    assert!(CatalogDb::open(&db_path).unwrap().page(yview::HOME).is_some(), "the page was cached");
+    assert!(
+        CatalogDb::open(&db_path)
+            .unwrap()
+            .page(yview::HOME)
+            .is_some(),
+        "the page was cached"
+    );
 
     h.app.clear_library_cache();
     assert!(h.app.ytm.pages.is_empty());
     assert!(h.app.library.as_ref().unwrap().ext.tracks.is_empty());
     assert_eq!(yt_files(), 0, "YouTube covers left on disk");
     let end = Instant::now() + Duration::from_secs(5);
-    while CatalogDb::open(&db_path).unwrap().page(yview::HOME).is_some() {
+    while CatalogDb::open(&db_path)
+        .unwrap()
+        .page(yview::HOME)
+        .is_some()
+    {
         assert!(Instant::now() < end, "ytm.sqlite still holds the page");
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -5,7 +5,10 @@
 //! The page data comes from the app ([`YtPages`]): this module only draws it and asks for
 //! things through [`UiAction`]s.
 
-use super::common::{card_grid, card_row, plural, track_list, track_table, CardItem, Route, TableOpts, UiAction, ViewCtx, YtTab};
+use super::common::{
+    card_grid, card_row, plural, track_list, track_table, CardItem, Route, TableOpts, UiAction,
+    ViewCtx, YtTab,
+};
 use super::library::{hrow, tab_button};
 use crate::library_model::{Id, LibraryModel};
 use crate::ui::theme;
@@ -62,9 +65,21 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
             ui.heading("YouTube Music");
             ui.add_space(16.0);
         }
-        for (t, label) in [(YtTab::Home, "Home"), (YtTab::Songs, "Songs"), (YtTab::Albums, "Albums"), (YtTab::Artists, "Artists"), (YtTab::Playlists, "Playlists")] {
+        for (t, label) in [
+            (YtTab::Home, "Home"),
+            (YtTab::Songs, "Songs"),
+            (YtTab::Albums, "Albums"),
+            (YtTab::Artists, "Artists"),
+            (YtTab::Playlists, "Playlists"),
+        ] {
             // A tab click also leaves a search.
-            if tab_button(ui, if p.query.is_some() { None } else { Some(tab) }, Some(t), label) && (t != tab || p.query.is_some()) {
+            if tab_button(
+                ui,
+                if p.query.is_some() { None } else { Some(tab) },
+                Some(t),
+                label,
+            ) && (t != tab || p.query.is_some())
+            {
                 ctx.actions.push(UiAction::YtSearch(String::new()));
                 ctx.actions.push(UiAction::Navigate(Route::YouTube(t)));
             }
@@ -79,10 +94,18 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
                 .desired_width(280.0)
                 .margin(egui::Margin::symmetric(10, 6)),
         );
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !p.search.trim().is_empty() {
-            ctx.actions.push(UiAction::YtSearch(p.search.trim().to_string()));
+        if resp.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && !p.search.trim().is_empty()
+        {
+            ctx.actions
+                .push(UiAction::YtSearch(p.search.trim().to_string()));
         }
-        if p.query.is_some() && crate::ui::icons::button(ui, crate::ui::icons::Icon::Close, 18.0, false).on_hover_text("Clear the search").clicked() {
+        if p.query.is_some()
+            && crate::ui::icons::button(ui, crate::ui::icons::Icon::Close, 18.0, false)
+                .on_hover_text("Clear the search")
+                .clicked()
+        {
             ctx.actions.push(UiAction::YtSearch(String::new()));
         }
     });
@@ -103,39 +126,82 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
         return;
     }
     let key = tab_key(tab);
-    let Some(view) = ready(ui, ctx, p.pages, key) else { return };
+    let Some(view) = ready(ui, ctx, p.pages, key) else {
+        return;
+    };
     match tab {
         YtTab::Home => shelves(ui, ctx, view, "ytm-home", false),
         YtTab::Songs => {
             // All liked songs, including the pages fetched after the first.
-            let ids: Vec<Id> = lib.playlist(crate::ytm::catalog::raw_id(LIKED)).map(|pl| pl.items.clone()).unwrap_or_else(|| view.songs());
-            ui.label(RichText::new(plural(ids.len(), "liked song", "liked songs")).small().color(theme::TEXT_DIM));
+            let ids: Vec<Id> = lib
+                .playlist(crate::ytm::catalog::raw_id(LIKED))
+                .map(|pl| pl.items.clone())
+                .unwrap_or_else(|| view.songs());
+            ui.label(
+                RichText::new(plural(ids.len(), "liked song", "liked songs"))
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
             if ids.is_empty() {
-                ui.label(RichText::new("Songs you like on YouTube Music show up here.").color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new("Songs you like on YouTube Music show up here.")
+                        .color(theme::TEXT_DIM),
+                );
                 return;
             }
-            track_table(ui, ctx, &ids, TableOpts { album: true, artist: true, track_numbers: false, art: true, playlist: None }, "ytm-songs");
+            track_table(
+                ui,
+                ctx,
+                &ids,
+                TableOpts {
+                    album: true,
+                    artist: true,
+                    track_numbers: false,
+                    art: true,
+                    playlist: None,
+                },
+                "ytm-songs",
+            );
         }
         YtTab::Albums | YtTab::Artists | YtTab::Playlists => {
             let entries: Vec<Entry> = view
                 .sections
                 .iter()
                 .flat_map(|s| s.entries.iter().copied())
-                .filter(|e| matches!((tab, e), (YtTab::Albums, Entry::Album(_)) | (YtTab::Artists, Entry::Artist(_)) | (YtTab::Playlists, Entry::Playlist(_))))
+                .filter(|e| {
+                    matches!(
+                        (tab, e),
+                        (YtTab::Albums, Entry::Album(_))
+                            | (YtTab::Artists, Entry::Artist(_))
+                            | (YtTab::Playlists, Entry::Playlist(_))
+                    )
+                })
                 .collect();
             let noun = match tab {
                 YtTab::Albums => ("album", "albums"),
                 YtTab::Artists => ("artist", "artists"),
                 _ => ("playlist", "playlists"),
             };
-            ui.label(RichText::new(plural(entries.len(), noun.0, noun.1)).small().color(theme::TEXT_DIM));
+            ui.label(
+                RichText::new(plural(entries.len(), noun.0, noun.1))
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
             let cards: Vec<Card> = entries.iter().filter_map(|e| Card::of(lib, *e)).collect();
             let mut open = None;
-            card_grid(ui, ctx.art, cards.len(), tab == YtTab::Artists, &format!("ytm-grid-{tab:?}"), |i| cards[i].item(), |i, r| {
-                if r.clicked() {
-                    open = Some(cards[i].entry);
-                }
-            });
+            card_grid(
+                ui,
+                ctx.art,
+                cards.len(),
+                tab == YtTab::Artists,
+                &format!("ytm-grid-{tab:?}"),
+                |i| cards[i].item(),
+                |i, r| {
+                    if r.clicked() {
+                        open = Some(cards[i].entry);
+                    }
+                },
+            );
             if let Some(e) = open {
                 open_entry(ctx, e, &[]);
             }
@@ -144,7 +210,12 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
 }
 
 /// The page when it is ready; otherwise draws its loading or error state.
-fn ready<'v>(ui: &mut egui::Ui, ctx: &mut ViewCtx, pages: &'v HashMap<String, PageState>, key: &str) -> Option<&'v PageView> {
+fn ready<'v>(
+    ui: &mut egui::Ui,
+    ctx: &mut ViewCtx,
+    pages: &'v HashMap<String, PageState>,
+    key: &str,
+) -> Option<&'v PageView> {
     match pages.get(key) {
         Some(PageState::Ready(v)) => Some(v),
         Some(PageState::Failed(e)) => {
@@ -167,7 +238,10 @@ pub fn loading(ui: &mut egui::Ui) {
 
 pub fn failed(ui: &mut egui::Ui, ctx: &mut ViewCtx, key: &str, error: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("Couldn't load this from YouTube Music: {error}")).color(theme::ERROR));
+        ui.label(
+            RichText::new(format!("Couldn't load this from YouTube Music: {error}"))
+                .color(theme::ERROR),
+        );
         if theme::link(ui, "Try again").clicked() {
             ctx.actions.push(UiAction::YtRetry(key.to_string()));
         }
@@ -183,9 +257,18 @@ fn sign_in_prompt(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab) {
     };
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new("Sign in to YouTube Music").size(18.0).strong());
+        ui.label(
+            RichText::new("Sign in to YouTube Music")
+                .size(18.0)
+                .strong(),
+        );
         ui.add_space(4.0);
-        ui.label(RichText::new(format!("Sign in to see {what}. Home and search work without an account.")).color(theme::TEXT_DIM));
+        ui.label(
+            RichText::new(format!(
+                "Sign in to see {what}. Home and search work without an account."
+            ))
+            .color(theme::TEXT_DIM),
+        );
         ui.add_space(10.0);
         if theme::primary_button(ui, "Sign in").clicked() {
             ctx.actions.push(UiAction::YtSignIn);
@@ -206,7 +289,11 @@ impl Card {
         let (thumb, title, subtitle) = match e {
             Entry::Song(id) => {
                 let t = lib.track(id)?;
-                (t.thumb.as_deref().map(str::to_string), t.title.to_string(), t.artist.to_string())
+                (
+                    t.thumb.as_deref().map(str::to_string),
+                    t.title.to_string(),
+                    t.artist.to_string(),
+                )
             }
             Entry::Album(id) => {
                 let a = lib.album(id)?;
@@ -216,23 +303,49 @@ impl Card {
                     (true, y) if y > 0 => format!("Album · {y}"),
                     _ => "Album".into(),
                 };
-                (a.thumb.as_deref().map(str::to_string), a.title.to_string(), sub)
+                (
+                    a.thumb.as_deref().map(str::to_string),
+                    a.title.to_string(),
+                    sub,
+                )
             }
             Entry::Artist(id) => {
                 let a = lib.artist(id)?;
-                (a.thumb.as_deref().map(str::to_string), a.title.to_string(), "Artist".into())
+                (
+                    a.thumb.as_deref().map(str::to_string),
+                    a.title.to_string(),
+                    "Artist".into(),
+                )
             }
             Entry::Playlist(id) => {
                 let p = lib.playlist(id)?;
-                let sub = if p.leaf_count > 0 { plural(p.leaf_count as usize, "song", "songs") } else { "Playlist".into() };
-                (p.composite.as_deref().map(str::to_string), p.title.to_string(), sub)
+                let sub = if p.leaf_count > 0 {
+                    plural(p.leaf_count as usize, "song", "songs")
+                } else {
+                    "Playlist".into()
+                };
+                (
+                    p.composite.as_deref().map(str::to_string),
+                    p.title.to_string(),
+                    sub,
+                )
             }
         };
-        Some(Card { entry: e, thumb, title, subtitle })
+        Some(Card {
+            entry: e,
+            thumb,
+            title,
+            subtitle,
+        })
     }
 
     fn item(&self) -> CardItem<'_> {
-        CardItem { thumb: self.thumb.as_deref(), title: &self.title, subtitle: &self.subtitle, seed: &self.title }
+        CardItem {
+            thumb: self.thumb.as_deref(),
+            title: &self.title,
+            subtitle: &self.subtitle,
+            seed: &self.title,
+        }
     }
 }
 
@@ -241,7 +354,11 @@ fn open_entry(ctx: &mut ViewCtx, e: Entry, songs: &[Id]) {
     match e {
         Entry::Song(id) => {
             let start = songs.iter().position(|s| *s == id).unwrap_or(0);
-            let ids = if songs.is_empty() { vec![id] } else { songs.to_vec() };
+            let ids = if songs.is_empty() {
+                vec![id]
+            } else {
+                songs.to_vec()
+            };
             ctx.actions.push(UiAction::Play(ids, start));
         }
         Entry::Album(id) => ctx.actions.push(UiAction::Navigate(Route::Album(id))),
@@ -259,32 +376,57 @@ fn shelves(ui: &mut egui::Ui, ctx: &mut ViewCtx, view: &PageView, salt: &str, so
         return;
     }
     let mut open: Option<(Entry, Vec<Id>)> = None;
-    egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| {
-        for (si, s) in view.sections.iter().enumerate() {
-            if s.entries.is_empty() {
-                continue;
-            }
-            let songs = s.songs();
-            ui.add_space(6.0);
-            if !s.title.is_empty() {
-                ui.label(RichText::new(&s.title).size(18.0).strong());
-                ui.add_space(6.0);
-            }
-            if songs_as_list && songs.len() == s.entries.len() {
-                let rows = songs.len().min(8);
-                track_list(ui, ctx, &songs, TableOpts { album: true, artist: true, track_numbers: false, art: true, playlist: None }, rows, &format!("{salt}-songs-{si}"));
-                continue;
-            }
-            let cards: Vec<Card> = s.entries.iter().filter_map(|e| Card::of(lib, *e)).collect();
-            let round = !cards.is_empty() && cards.iter().all(|c| matches!(c.entry, Entry::Artist(_)));
-            card_row(ui, ctx.art, cards.len(), round, &format!("{salt}-row-{si}"), |i| cards[i].item(), |i, r| {
-                if r.clicked() {
-                    open = Some((cards[i].entry, songs.clone()));
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (si, s) in view.sections.iter().enumerate() {
+                if s.entries.is_empty() {
+                    continue;
                 }
-            });
-        }
-        ui.add_space(12.0);
-    });
+                let songs = s.songs();
+                ui.add_space(6.0);
+                if !s.title.is_empty() {
+                    ui.label(RichText::new(&s.title).size(18.0).strong());
+                    ui.add_space(6.0);
+                }
+                if songs_as_list && songs.len() == s.entries.len() {
+                    let rows = songs.len().min(8);
+                    track_list(
+                        ui,
+                        ctx,
+                        &songs,
+                        TableOpts {
+                            album: true,
+                            artist: true,
+                            track_numbers: false,
+                            art: true,
+                            playlist: None,
+                        },
+                        rows,
+                        &format!("{salt}-songs-{si}"),
+                    );
+                    continue;
+                }
+                let cards: Vec<Card> = s.entries.iter().filter_map(|e| Card::of(lib, *e)).collect();
+                let round =
+                    !cards.is_empty() && cards.iter().all(|c| matches!(c.entry, Entry::Artist(_)));
+                card_row(
+                    ui,
+                    ctx.art,
+                    cards.len(),
+                    round,
+                    &format!("{salt}-row-{si}"),
+                    |i| cards[i].item(),
+                    |i, r| {
+                        if r.clicked() {
+                            open = Some((cards[i].entry, songs.clone()));
+                        }
+                    },
+                );
+            }
+            ui.add_space(12.0);
+        });
     if let Some((e, songs)) = open {
         open_entry(ctx, e, &songs);
     }

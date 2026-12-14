@@ -21,16 +21,37 @@ const SHELVES: &[&str] = &[
 ];
 
 /// Page headers, parsed separately by [`header`].
-const HEADERS: &[&str] = &["musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicDetailHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer"];
+const HEADERS: &[&str] = &[
+    "musicResponsiveHeaderRenderer",
+    "musicImmersiveHeaderRenderer",
+    "musicVisualHeaderRenderer",
+    "musicDetailHeaderRenderer",
+    "musicEditablePlaylistDetailHeaderRenderer",
+];
 
 /// Never worth walking into.
-const SKIP: &[&str] = &["menu", "responseContext", "chipCloudRenderer", "continuations", "frameworkUpdates", "microformat", "overlay", "thumbnailOverlay", "buttons", "background"];
+const SKIP: &[&str] = &[
+    "menu",
+    "responseContext",
+    "chipCloudRenderer",
+    "continuations",
+    "frameworkUpdates",
+    "microformat",
+    "overlay",
+    "thumbnailOverlay",
+    "buttons",
+    "background",
+];
 
 pub fn page(v: &Value) -> Page {
     let mut sections = Vec::new();
     walk(v, &mut sections, None);
     sections.retain(|s: &Section| !s.items.is_empty());
-    Page { header: header(v), sections, continuation: continuation(v) }
+    Page {
+        header: header(v),
+        sections,
+        continuation: continuation(v),
+    }
 }
 
 fn walk(v: &Value, out: &mut Vec<Section>, cur: Option<usize>) {
@@ -42,7 +63,10 @@ fn walk(v: &Value, out: &mut Vec<Section>, cur: Option<usize>) {
                     continue;
                 }
                 if SHELVES.contains(&k) {
-                    out.push(Section { title: shelf_title(child), items: Vec::new() });
+                    out.push(Section {
+                        title: shelf_title(child),
+                        items: Vec::new(),
+                    });
                     let idx = out.len() - 1;
                     if k == "musicCardShelfRenderer" {
                         // The "Top result" card is the shelf itself.
@@ -89,15 +113,30 @@ pub fn text(v: Option<&Value>) -> String {
     if let Some(s) = v.get("simpleText").and_then(Value::as_str) {
         return s.to_string();
     }
-    v.get("runs").and_then(Value::as_array).map(|runs| runs.iter().filter_map(|r| r.get("text").and_then(Value::as_str)).collect()).unwrap_or_default()
+    v.get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r.get("text").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn runs(v: Option<&Value>) -> &[Value] {
-    v.and_then(|v| v.get("runs")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
+    v.and_then(|v| v.get("runs"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
 }
 
 fn shelf_title(v: &Value) -> String {
-    for path in ["/header/musicCarouselShelfBasicHeaderRenderer/title", "/title", "/header/gridHeaderRenderer/title", "/header/musicSideAlignedItemRenderer/startItems/0/musicSortFilterButtonRenderer/title"] {
+    for path in [
+        "/header/musicCarouselShelfBasicHeaderRenderer/title",
+        "/title",
+        "/header/gridHeaderRenderer/title",
+        "/header/musicSideAlignedItemRenderer/startItems/0/musicSortFilterButtonRenderer/title",
+    ] {
         if let Some(t) = v.pointer(path) {
             let s = text(Some(t));
             if !s.is_empty() {
@@ -115,14 +154,20 @@ fn shelf_title(v: &Value) -> String {
 fn browse(v: Option<&Value>) -> Option<(String, String)> {
     let b = v?.get("browseEndpoint")?;
     let id = b.get("browseId")?.as_str()?.to_string();
-    let page = b.pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType").and_then(Value::as_str).unwrap_or("").to_string();
+    let page = b
+        .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     Some((id, page))
 }
 
 fn kind_of(id: &str, page_type: &str) -> Option<Kind> {
     match page_type {
         "MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK" => Some(Kind::Album),
-        "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" | "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" => Some(Kind::Artist),
+        "MUSIC_PAGE_TYPE_ARTIST"
+        | "MUSIC_PAGE_TYPE_USER_CHANNEL"
+        | "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" => Some(Kind::Artist),
         "MUSIC_PAGE_TYPE_PLAYLIST" => Some(Kind::Playlist),
         _ if id.starts_with("MPRE") => Some(Kind::Album),
         _ if id.starts_with("UC") => Some(Kind::Artist),
@@ -176,7 +221,10 @@ fn normalise_thumb(url: &str) -> String {
 }
 
 fn year_in(s: &str) -> Option<i32> {
-    s.split(|c: char| !c.is_ascii_digit()).filter(|p| p.len() == 4).filter_map(|p| p.parse::<i32>().ok()).find(|y| (1900..=2100).contains(y))
+    s.split(|c: char| !c.is_ascii_digit())
+        .filter(|p| p.len() == 4)
+        .filter_map(|p| p.parse::<i32>().ok())
+        .find(|y| (1900..=2100).contains(y))
 }
 
 /// Artist, album and duration out of the runs of a row's secondary columns.
@@ -186,8 +234,16 @@ fn song_details(cols: &[&Value], song: &mut Song) {
             let t = r.get("text").and_then(Value::as_str).unwrap_or("").trim();
             match browse(r.get("navigationEndpoint")) {
                 Some((id, page)) => match kind_of(&id, &page) {
-                    Some(Kind::Album) => song.album = Some(Link { name: t.to_string(), id: Some(id) }),
-                    Some(Kind::Artist) => song.artists.push(Link { name: t.to_string(), id: Some(id) }),
+                    Some(Kind::Album) => {
+                        song.album = Some(Link {
+                            name: t.to_string(),
+                            id: Some(id),
+                        })
+                    }
+                    Some(Kind::Artist) => song.artists.push(Link {
+                        name: t.to_string(),
+                        id: Some(id),
+                    }),
                     _ => {}
                 },
                 None => {
@@ -204,21 +260,39 @@ fn list_item(v: &Value) -> Option<Item> {
     let cols: Vec<&Value> = v
         .get("flexColumns")
         .and_then(Value::as_array)
-        .map(|c| c.iter().filter_map(|c| c.get("musicResponsiveListItemFlexColumnRenderer").and_then(|r| r.get("text"))).collect())
+        .map(|c| {
+            c.iter()
+                .filter_map(|c| {
+                    c.get("musicResponsiveListItemFlexColumnRenderer")
+                        .and_then(|r| r.get("text"))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let title = text(cols.first().copied());
     // A row that links to a page is an album/artist/playlist entry.
     if let Some((id, page)) = browse(v.get("navigationEndpoint")) {
         let kind = kind_of(&id, &page)?;
-        let subtitle = cols.iter().skip(1).map(|c| text(Some(c))).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" • ");
+        let subtitle = cols
+            .iter()
+            .skip(1)
+            .map(|c| text(Some(c)))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" • ");
         return Some(Item::Card(Card {
             kind,
             year: year_in(&subtitle),
-            artist: cols.iter().skip(1).flat_map(|c| runs(Some(c))).find_map(|r| {
-                let (id, page) = browse(r.get("navigationEndpoint"))?;
-                let name = r.get("text")?.as_str()?.to_string();
-        (kind_of(&id, &page) == Some(Kind::Artist)).then_some(Link { name, id: Some(id) })
-            }),
+            artist: cols
+                .iter()
+                .skip(1)
+                .flat_map(|c| runs(Some(c)))
+                .find_map(|r| {
+                    let (id, page) = browse(r.get("navigationEndpoint"))?;
+                    let name = r.get("text")?.as_str()?.to_string();
+                    (kind_of(&id, &page) == Some(Kind::Artist))
+                        .then_some(Link { name, id: Some(id) })
+                }),
             browse_id: id,
             title,
             subtitle,
@@ -231,12 +305,19 @@ fn list_item(v: &Value) -> Option<Item> {
         .or_else(|| v.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId"))
         .and_then(Value::as_str)?
         .to_string();
-    let mut song = Song { video_id, title, thumb: thumb(v), ..Default::default() };
+    let mut song = Song {
+        video_id,
+        title,
+        thumb: thumb(v),
+        ..Default::default()
+    };
     song_details(&cols[1.min(cols.len())..], &mut song);
     if song.duration_ms == 0 {
         if let Some(fixed) = v.get("fixedColumns").and_then(Value::as_array) {
             for c in fixed {
-                if let Some(ms) = parse_duration(&text(c.pointer("/musicResponsiveListItemFixedColumnRenderer/text"))) {
+                if let Some(ms) = parse_duration(&text(
+                    c.pointer("/musicResponsiveListItemFixedColumnRenderer/text"),
+                )) {
                     song.duration_ms = ms;
                 }
             }
@@ -247,7 +328,13 @@ fn list_item(v: &Value) -> Option<Item> {
 
 /// A card from a title (with its browse endpoint in the runs or on the item) and a subtitle.
 fn card_from(v: &Value, title: Option<&Value>) -> Option<Card> {
-    let (id, page) = browse(v.get("navigationEndpoint")).or_else(|| browse(v.pointer("/onTap"))).or_else(|| runs(title).iter().find_map(|r| browse(r.get("navigationEndpoint"))))?;
+    let (id, page) = browse(v.get("navigationEndpoint"))
+        .or_else(|| browse(v.pointer("/onTap")))
+        .or_else(|| {
+            runs(title)
+                .iter()
+                .find_map(|r| browse(r.get("navigationEndpoint")))
+        })?;
     let kind = kind_of(&id, &page)?;
     let subtitle = text(v.get("subtitle"));
     let artist = runs(v.get("subtitle")).iter().find_map(|r| {
@@ -255,12 +342,28 @@ fn card_from(v: &Value, title: Option<&Value>) -> Option<Card> {
         let name = r.get("text")?.as_str()?.to_string();
         (kind_of(&id, &page) == Some(Kind::Artist)).then_some(Link { name, id: Some(id) })
     });
-    Some(Card { kind, year: year_in(&subtitle), artist, browse_id: id, title: text(title), subtitle, thumb: thumb(v) })
+    Some(Card {
+        kind,
+        year: year_in(&subtitle),
+        artist,
+        browse_id: id,
+        title: text(title),
+        subtitle,
+        thumb: thumb(v),
+    })
 }
 
 fn two_row(v: &Value) -> Option<Item> {
-    if let Some(vid) = v.pointer("/navigationEndpoint/watchEndpoint/videoId").and_then(Value::as_str) {
-        let mut song = Song { video_id: vid.to_string(), title: text(v.get("title")), thumb: thumb(v), ..Default::default() };
+    if let Some(vid) = v
+        .pointer("/navigationEndpoint/watchEndpoint/videoId")
+        .and_then(Value::as_str)
+    {
+        let mut song = Song {
+            video_id: vid.to_string(),
+            title: text(v.get("title")),
+            thumb: thumb(v),
+            ..Default::default()
+        };
         if let Some(sub) = v.get("subtitle") {
             song_details(&[sub], &mut song);
         }
@@ -292,7 +395,9 @@ fn find_key<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
                     return Some(x);
                 }
             }
-            m.iter().filter(|(k, _)| k.as_str() != "responseContext").find_map(|(_, x)| find_key(x, keys))
+            m.iter()
+                .filter(|(k, _)| k.as_str() != "responseContext")
+                .find_map(|(_, x)| find_key(x, keys))
         }
         Value::Array(a) => a.iter().find_map(|x| find_key(x, keys)),
         _ => None,
@@ -306,29 +411,55 @@ fn header(v: &Value) -> Option<Header> {
         .pointer("/description/musicDescriptionShelfRenderer/description")
         .map(|d| text(Some(d)))
         .or_else(|| h.get("description").map(|d| text(Some(d))))
-        .or_else(|| find_key(v, &["musicDescriptionShelfRenderer"]).map(|d| text(d.get("description"))))
+        .or_else(|| {
+            find_key(v, &["musicDescriptionShelfRenderer"]).map(|d| text(d.get("description")))
+        })
         .filter(|s| !s.is_empty());
     let artist = runs(h.get("straplineTextOne")).first().map(|r| Link {
-        name: r.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+        name: r
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         id: browse(r.get("navigationEndpoint")).map(|(id, _)| id),
     });
-    Some(Header { title: text(h.get("title")), year: year_in(&subtitle), subtitle, artist, description, thumb: thumb(h) })
+    Some(Header {
+        title: text(h.get("title")),
+        year: year_in(&subtitle),
+        subtitle,
+        artist,
+        description,
+        thumb: thumb(h),
+    })
 }
 
 /// The next-page token of a long list, in either of the two shapes YouTube uses.
 fn continuation(v: &Value) -> Option<String> {
     let c = find_key(v, &["nextContinuationData", "continuationCommand"])?;
-    c.get("continuation").or_else(|| c.get("token")).and_then(Value::as_str).map(str::to_string)
+    c.get("continuation")
+        .or_else(|| c.get("token"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// `logged_in` from the response context: `Some(false)` when YouTube served the call signed out.
 pub fn logged_in(v: &Value) -> Option<bool> {
-    let params = v.pointer("/responseContext/serviceTrackingParams")?.as_array()?;
-    params.iter().filter_map(|s| s.get("params")?.as_array()).flatten().find(|p| p.get("key").and_then(Value::as_str) == Some("logged_in")).and_then(|p| p.get("value")?.as_str()).map(|v| v == "1")
+    let params = v
+        .pointer("/responseContext/serviceTrackingParams")?
+        .as_array()?;
+    params
+        .iter()
+        .filter_map(|s| s.get("params")?.as_array())
+        .flatten()
+        .find(|p| p.get("key").and_then(Value::as_str) == Some("logged_in"))
+        .and_then(|p| p.get("value")?.as_str())
+        .map(|v| v == "1")
 }
 
 pub fn visitor_data(v: &Value) -> Option<String> {
-    v.pointer("/responseContext/visitorData").and_then(Value::as_str).map(str::to_string)
+    v.pointer("/responseContext/visitorData")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// The signed-in account's display name from `account/account_menu`.
@@ -342,7 +473,10 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> Value {
-        let path = format!("{}/tests/fixtures/ytm/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/tests/fixtures/ytm/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
@@ -354,7 +488,14 @@ mod tests {
         assert_eq!(s.title, "Harder, Better, Faster, Stronger");
         assert_eq!(s.artist_line(), "Daft Punk");
         assert_eq!(s.album.as_ref().unwrap().name, "Discovery");
-        assert!(s.album.as_ref().unwrap().id.as_deref().unwrap().starts_with("MPREb"));
+        assert!(s
+            .album
+            .as_ref()
+            .unwrap()
+            .id
+            .as_deref()
+            .unwrap()
+            .starts_with("MPREb"));
         assert_eq!(s.duration_ms, 227_000);
         assert!(s.thumb.as_deref().unwrap().starts_with("https://"));
     }
@@ -371,7 +512,11 @@ mod tests {
     #[test]
     fn live_home_has_titled_shelves() {
         let p = page(&fixture("home"));
-        assert!(p.sections.len() >= 2, "{:?}", p.sections.iter().map(|s| &s.title).collect::<Vec<_>>());
+        assert!(
+            p.sections.len() >= 2,
+            "{:?}",
+            p.sections.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
         assert!(p.sections.iter().all(|s| !s.title.is_empty()));
         assert!(p.songs().count() > 0 && p.cards().any(|c| c.kind == Kind::Playlist));
     }
@@ -383,7 +528,11 @@ mod tests {
         assert!(!h.title.is_empty());
         assert!(h.year.is_some(), "{h:?}");
         assert!(h.thumb.is_some());
-        let first = p.sections[0].items.iter().find_map(|i| if let Item::Song(s) = i { Some(s) } else { None }).unwrap();
+        let first = p.sections[0]
+            .items
+            .iter()
+            .find_map(|i| if let Item::Song(s) = i { Some(s) } else { None })
+            .unwrap();
         assert_eq!(first.title, "Give Life Back to Music");
         assert_eq!(first.duration_ms, 276_000);
     }
@@ -397,7 +546,12 @@ mod tests {
         let p = page(&fixture("playlist"));
         assert!(!p.header.as_ref().unwrap().title.is_empty());
         let songs: Vec<_> = p.songs().collect();
-        assert!(!songs.is_empty() && songs.iter().all(|s| !s.artists.is_empty() && s.duration_ms > 0));
+        assert!(
+            !songs.is_empty()
+                && songs
+                    .iter()
+                    .all(|s| !s.artists.is_empty() && s.duration_ms > 0)
+        );
     }
 
     #[test]

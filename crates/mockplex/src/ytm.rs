@@ -72,35 +72,116 @@ pub struct List {
 }
 
 pub static ARTISTS: &[Artist] = &[
-    Artist { id: "UCmockNeonHarbour0000001", name: "Neon Harbour" },
-    Artist { id: "UCmockJuniperStatic00002", name: "Juniper Static" },
+    Artist {
+        id: "UCmockNeonHarbour0000001",
+        name: "Neon Harbour",
+    },
+    Artist {
+        id: "UCmockJuniperStatic00002",
+        name: "Juniper Static",
+    },
     // Also a Plex fixture artist: one of its songs matches a Plex track (playlist merge tests).
-    Artist { id: "UCmockAuroraLines0000003", name: "Aurora Lines" },
+    Artist {
+        id: "UCmockAuroraLines0000003",
+        name: "Aurora Lines",
+    },
 ];
 
 pub static ALBUMS: &[Album] = &[
-    Album { id: "MPREb_mockTidalLights", title: "Tidal Lights", artist: 0, year: 2024 },
-    Album { id: "MPREb_mockPaperSatell", title: "Paper Satellites", artist: 1, year: 2025 },
+    Album {
+        id: "MPREb_mockTidalLights",
+        title: "Tidal Lights",
+        artist: 0,
+        year: 2024,
+    },
+    Album {
+        id: "MPREb_mockPaperSatell",
+        title: "Paper Satellites",
+        artist: 1,
+        year: 2025,
+    },
 ];
 
 /// All fixture songs are 8 s long (they all stream `t03.m4a`), except where noted.
 pub static SONGS: &[Song] = &[
-    Song { id: "ytMockSong1", title: "Harbour Lights", artist: 0, album: Some(0), secs: 8 },
-    Song { id: "ytMockSong2", title: "Undertow", artist: 0, album: Some(0), secs: 8 },
-    Song { id: "ytMockSong3", title: "Saltwater Radio", artist: 0, album: Some(0), secs: 8 },
-    Song { id: "ytMockSong4", title: "Lighthouse Keeper", artist: 0, album: Some(0), secs: 8 },
-    Song { id: "ytMockSong5", title: "Paper Satellites", artist: 1, album: Some(1), secs: 8 },
-    Song { id: "ytMockSong6", title: "Static Bloom", artist: 1, album: Some(1), secs: 8 },
-    Song { id: "ytMockSong7", title: "Orbit Café", artist: 1, album: Some(1), secs: 8 },
+    Song {
+        id: "ytMockSong1",
+        title: "Harbour Lights",
+        artist: 0,
+        album: Some(0),
+        secs: 8,
+    },
+    Song {
+        id: "ytMockSong2",
+        title: "Undertow",
+        artist: 0,
+        album: Some(0),
+        secs: 8,
+    },
+    Song {
+        id: "ytMockSong3",
+        title: "Saltwater Radio",
+        artist: 0,
+        album: Some(0),
+        secs: 8,
+    },
+    Song {
+        id: "ytMockSong4",
+        title: "Lighthouse Keeper",
+        artist: 0,
+        album: Some(0),
+        secs: 8,
+    },
+    Song {
+        id: "ytMockSong5",
+        title: "Paper Satellites",
+        artist: 1,
+        album: Some(1),
+        secs: 8,
+    },
+    Song {
+        id: "ytMockSong6",
+        title: "Static Bloom",
+        artist: 1,
+        album: Some(1),
+        secs: 8,
+    },
+    Song {
+        id: "ytMockSong7",
+        title: "Orbit Café",
+        artist: 1,
+        album: Some(1),
+        secs: 8,
+    },
     // Matches Plex "Aurora Lines - Neon Rain" (8 s) despite the suffix.
-    Song { id: "ytMockSong8", title: "Neon Rain (Remastered)", artist: 2, album: None, secs: 8 },
+    Song {
+        id: "ytMockSong8",
+        title: "Neon Rain (Remastered)",
+        artist: 2,
+        album: None,
+        secs: 8,
+    },
     // Same title as a Plex song but 3:30 long: must not match.
-    Song { id: "ytMockSong9", title: "Low Orbit", artist: 2, album: None, secs: 210 },
+    Song {
+        id: "ytMockSong9",
+        title: "Low Orbit",
+        artist: 2,
+        album: None,
+        secs: 210,
+    },
 ];
 
 pub static PLAYLISTS: &[List] = &[
-    List { id: "VLPLmockCoastalDrive", title: "Coastal Drive", songs: &[0, 4, 2, 7] },
-    List { id: "VLPLmockLateNight", title: "Late Night Static", songs: &[5, 6, 1] },
+    List {
+        id: "VLPLmockCoastalDrive",
+        title: "Coastal Drive",
+        songs: &[0, 4, 2, 7],
+    },
+    List {
+        id: "VLPLmockLateNight",
+        title: "Late Night Static",
+        songs: &[5, 6, 1],
+    },
 ];
 
 /// Liked songs ("LM"), served by `FEmusic_liked_videos` and `VLLM`.
@@ -109,14 +190,30 @@ pub static LIKED: &[usize] = &[0, 1, 4, 5, 6, 7];
 // ---------------------------------------------------------------------------------------------
 
 /// Handle a request under `/youtubei/` or `/ytm/`. `None` = not ours.
-pub fn route(st: &mut State, path: &str, body: &[u8], headers: &HashMap<String, String>, range: Option<&str>) -> Option<Resp> {
+pub fn route(
+    st: &mut State,
+    path: &str,
+    body: &[u8],
+    headers: &HashMap<String, String>,
+    range: Option<&str>,
+) -> Option<Resp> {
     let base = st.base_url.clone();
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     match segs.as_slice() {
         ["ytm", "art", rest] => {
             let (seed, size) = rest.split_once('=').unwrap_or((rest, "w120-h120"));
-            let px = size.split('-').next().and_then(|w| w.trim_start_matches('w').parse::<u32>().ok()).unwrap_or(120).clamp(8, 1200);
-            Some(bytes_resp(200, "image/jpeg", art_jpeg(&format!("ytm/{seed}"), px, px), vec![]))
+            let px = size
+                .split('-')
+                .next()
+                .and_then(|w| w.trim_start_matches('w').parse::<u32>().ok())
+                .unwrap_or(120)
+                .clamp(8, 1200);
+            Some(bytes_resp(
+                200,
+                "image/jpeg",
+                art_jpeg(&format!("ytm/{seed}"), px, px),
+                vec![],
+            ))
         }
         ["ytm", "videoplayback", vid] => Some(stream(st, vid, range)),
         ["youtubei", "v1", rest @ ..] => {
@@ -132,7 +229,10 @@ pub fn route(st: &mut State, path: &str, body: &[u8], headers: &HashMap<String, 
             };
             Some(match resp {
                 Some(v) => json_resp(200, &with_context(v, signed_in)),
-                None => json_resp(400, &json!({ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } })),
+                None => json_resp(
+                    400,
+                    &json!({ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } }),
+                ),
             })
         }
         _ => None,
@@ -142,11 +242,22 @@ pub fn route(st: &mut State, path: &str, body: &[u8], headers: &HashMap<String, 
 /// The request carries the accepted cookie and a well-formed SAPISIDHASH.
 fn signed_in(st: &State, headers: &HashMap<String, String>) -> bool {
     let cookie = headers.get("cookie").map(String::as_str).unwrap_or("");
-    let auth = headers.get("authorization").map(String::as_str).unwrap_or("");
-    let has_cookie = cookie.split(';').any(|kv| kv.trim() == "SAPISID=mock-sapisid");
-    let hash_ok = auth.split_whitespace().nth(1).and_then(|h| h.split_once('_')).is_some_and(|(ts, hex)| {
-        ts.parse::<u64>().is_ok() && hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-    });
+    let auth = headers
+        .get("authorization")
+        .map(String::as_str)
+        .unwrap_or("");
+    let has_cookie = cookie
+        .split(';')
+        .any(|kv| kv.trim() == "SAPISID=mock-sapisid");
+    let hash_ok = auth
+        .split_whitespace()
+        .nth(1)
+        .and_then(|h| h.split_once('_'))
+        .is_some_and(|(ts, hex)| {
+            ts.parse::<u64>().is_ok()
+                && hex.len() == 40
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        });
     has_cookie && auth.starts_with("SAPISIDHASH ") && hash_ok && !st.ytm.expired
 }
 
@@ -163,7 +274,11 @@ fn runs(text: &str) -> Value {
 }
 
 fn thumb(base: &str, seed: &str, round: bool) -> Value {
-    let crop = if round { "MUSIC_THUMBNAIL_CROP_CIRCLE" } else { "MUSIC_THUMBNAIL_CROP_UNSPECIFIED" };
+    let crop = if round {
+        "MUSIC_THUMBNAIL_CROP_CIRCLE"
+    } else {
+        "MUSIC_THUMBNAIL_CROP_UNSPECIFIED"
+    };
     json!({ "musicThumbnailRenderer": {
         "thumbnail": { "thumbnails": [
             { "url": format!("{base}/ytm/art/{seed}=w60-h60-l90-rj"), "width": 60, "height": 60 },
@@ -192,12 +307,16 @@ fn song_row(base: &str, i: usize, album_page: bool) -> Value {
         second.push(json!({ "text": " • " }));
         second.push(browse_run(al.title, al.id, "MUSIC_PAGE_TYPE_ALBUM"));
     }
-    let mut flex = vec![json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{
+    let mut flex = vec![
+        json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{
         "text": s.title,
         "navigationEndpoint": { "watchEndpoint": { "videoId": s.id,
-            "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } } }] } } })];
+            "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } } }] } } }),
+    ];
     if !album_page {
-        flex.push(json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": second } } }));
+        flex.push(
+            json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": second } } }),
+        );
     }
     json!({ "musicResponsiveListItemRenderer": {
         "thumbnail": thumb(base, s.album.map(|x| ALBUMS[x].id).unwrap_or(s.id), false),
@@ -253,7 +372,8 @@ fn carousel(title: &str, items: Vec<Value>) -> Value {
 fn shelf(title: &str, items: Vec<Value>, continuation: Option<String>) -> Value {
     let mut v = json!({ "musicShelfRenderer": { "title": runs(title), "contents": items } });
     if let Some(c) = continuation {
-        v["musicShelfRenderer"]["continuations"] = json!([{ "nextContinuationData": { "continuation": c } }]);
+        v["musicShelfRenderer"]["continuations"] =
+            json!([{ "nextContinuationData": { "continuation": c } }]);
     }
     v
 }
@@ -272,7 +392,9 @@ fn two_column(header: Value, shelf: Value) -> Value {
 }
 
 fn sign_in_prompt() -> Value {
-    single_column(vec![json!({ "messageRenderer": { "text": runs("Sign in to see your library") } })])
+    single_column(vec![
+        json!({ "messageRenderer": { "text": runs("Sign in to see your library") } }),
+    ])
 }
 
 fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
@@ -282,7 +404,12 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
         if !signed_in {
             return Some(json!({}));
         }
-        let rows: Vec<Value> = LIKED.iter().skip(off).take(PAGE).map(|&i| song_row(base, i, false)).collect();
+        let rows: Vec<Value> = LIKED
+            .iter()
+            .skip(off)
+            .take(PAGE)
+            .map(|&i| song_row(base, i, false))
+            .collect();
         let mut cont = json!({ "musicShelfContinuation": { "contents": rows } });
         if off + PAGE < LIKED.len() {
             cont["musicShelfContinuation"]["continuations"] = json!([{ "nextContinuationData": { "continuation": format!("liked:{}", off + PAGE) } }]);
@@ -292,27 +419,61 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
     let id = req.get("browseId")?.as_str()?;
     Some(match id {
         "FEmusic_home" => single_column(vec![
-            carousel("Quick picks", (0..SONGS.len()).map(|i| song_row(base, i, false)).collect()),
-            carousel("Albums for you", (0..ALBUMS.len()).map(|i| album_card(base, i)).collect()),
-            carousel("Featured playlists", (0..PLAYLISTS.len()).map(|i| playlist_card(base, i)).collect()),
+            carousel(
+                "Quick picks",
+                (0..SONGS.len()).map(|i| song_row(base, i, false)).collect(),
+            ),
+            carousel(
+                "Albums for you",
+                (0..ALBUMS.len()).map(|i| album_card(base, i)).collect(),
+            ),
+            carousel(
+                "Featured playlists",
+                (0..PLAYLISTS.len())
+                    .map(|i| playlist_card(base, i))
+                    .collect(),
+            ),
         ]),
         "FEmusic_liked_videos" | "VLLM" if signed_in => {
-            let rows = LIKED.iter().take(PAGE).map(|&i| song_row(base, i, false)).collect();
-            single_column(vec![json!({ "itemSectionRenderer": { "contents": [shelf("Liked songs", rows, Some(format!("liked:{PAGE}")))] } })])
+            let rows = LIKED
+                .iter()
+                .take(PAGE)
+                .map(|&i| song_row(base, i, false))
+                .collect();
+            single_column(vec![
+                json!({ "itemSectionRenderer": { "contents": [shelf("Liked songs", rows, Some(format!("liked:{PAGE}")))] } }),
+            ])
         }
-        "FEmusic_liked_albums" if signed_in => single_column(vec![json!({ "gridRenderer": { "items": (0..ALBUMS.len()).map(|i| album_card(base, i)).collect::<Vec<_>>() } })]),
-        "FEmusic_library_corpus_track_artists" if signed_in => single_column(vec![shelf("Artists", (0..ARTISTS.len()).map(|i| artist_row(base, i)).collect(), None)]),
+        "FEmusic_liked_albums" if signed_in => single_column(vec![
+            json!({ "gridRenderer": { "items": (0..ALBUMS.len()).map(|i| album_card(base, i)).collect::<Vec<_>>() } }),
+        ]),
+        "FEmusic_library_corpus_track_artists" if signed_in => single_column(vec![shelf(
+            "Artists",
+            (0..ARTISTS.len()).map(|i| artist_row(base, i)).collect(),
+            None,
+        )]),
         "FEmusic_liked_playlists" if signed_in => {
             // The real grid starts with a "New playlist" tile that links nowhere.
-            let mut items = vec![json!({ "musicTwoRowItemRenderer": { "title": runs("New playlist"), "navigationEndpoint": { "createPlaylistEndpoint": {} } } })];
+            let mut items = vec![
+                json!({ "musicTwoRowItemRenderer": { "title": runs("New playlist"), "navigationEndpoint": { "createPlaylistEndpoint": {} } } }),
+            ];
             items.extend((0..PLAYLISTS.len()).map(|i| playlist_card(base, i)));
             single_column(vec![json!({ "gridRenderer": { "items": items } })])
         }
-        "FEmusic_liked_videos" | "VLLM" | "FEmusic_liked_albums" | "FEmusic_library_corpus_track_artists" | "FEmusic_liked_playlists" => sign_in_prompt(),
+        "FEmusic_liked_videos"
+        | "VLLM"
+        | "FEmusic_liked_albums"
+        | "FEmusic_library_corpus_track_artists"
+        | "FEmusic_liked_playlists" => sign_in_prompt(),
         id if id.starts_with("MPREb_") => {
             let (ai, al) = ALBUMS.iter().enumerate().find(|(_, a)| a.id == id)?;
             let a = &ARTISTS[al.artist];
-            let rows = SONGS.iter().enumerate().filter(|(_, s)| s.album == Some(ai)).map(|(i, _)| song_row(base, i, true)).collect();
+            let rows = SONGS
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.album == Some(ai))
+                .map(|(i, _)| song_row(base, i, true))
+                .collect();
             let header = json!({ "musicResponsiveHeaderRenderer": {
                 "thumbnail": thumb(base, al.id, false),
                 "title": runs(al.title),
@@ -330,14 +491,34 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
                 "subtitle": runs("Playlist • 2026"),
                 "straplineTextOne": runs(ACCOUNT_NAME),
             } });
-            let rows = p.songs.iter().map(|&i| song_row(base, i, false)).collect::<Vec<_>>();
-            two_column(header, json!({ "musicPlaylistShelfRenderer": { "contents": rows } }))
+            let rows = p
+                .songs
+                .iter()
+                .map(|&i| song_row(base, i, false))
+                .collect::<Vec<_>>();
+            two_column(
+                header,
+                json!({ "musicPlaylistShelfRenderer": { "contents": rows } }),
+            )
         }
         id if id.starts_with("UC") => {
             let (ai, a) = ARTISTS.iter().enumerate().find(|(_, a)| a.id == id)?;
-            let songs = SONGS.iter().enumerate().filter(|(_, s)| s.artist == ai).map(|(i, _)| song_row(base, i, false)).collect();
-            let albums: Vec<Value> = ALBUMS.iter().enumerate().filter(|(_, al)| al.artist == ai).map(|(i, _)| album_card(base, i)).collect();
-            let mut v = single_column(vec![shelf("Top songs", songs, None), carousel("Albums", albums)]);
+            let songs = SONGS
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.artist == ai)
+                .map(|(i, _)| song_row(base, i, false))
+                .collect();
+            let albums: Vec<Value> = ALBUMS
+                .iter()
+                .enumerate()
+                .filter(|(_, al)| al.artist == ai)
+                .map(|(i, _)| album_card(base, i))
+                .collect();
+            let mut v = single_column(vec![
+                shelf("Top songs", songs, None),
+                carousel("Albums", albums),
+            ]);
             v["header"] = json!({ "musicImmersiveHeaderRenderer": {
                 "title": runs(a.name),
                 "description": runs(&format!("{} is a mock artist for Plexdio's tests.", a.name)),
@@ -352,34 +533,69 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
 fn search(base: &str, req: &Value, _signed_in: bool) -> Option<Value> {
     let q = req.get("query")?.as_str()?.to_lowercase();
     let hit = |s: &str| !q.is_empty() && s.to_lowercase().contains(&q);
-    let songs: Vec<Value> = SONGS.iter().enumerate().filter(|(_, s)| hit(s.title) || hit(ARTISTS[s.artist].name)).map(|(i, _)| song_row(base, i, false)).collect();
-    let albums: Vec<Value> = ALBUMS.iter().enumerate().filter(|(_, a)| hit(a.title) || hit(ARTISTS[a.artist].name)).map(|(i, _)| album_card(base, i)).collect();
-    let artists: Vec<Value> = ARTISTS.iter().enumerate().filter(|(_, a)| hit(a.name)).map(|(i, _)| artist_row(base, i)).collect();
+    let songs: Vec<Value> = SONGS
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| hit(s.title) || hit(ARTISTS[s.artist].name))
+        .map(|(i, _)| song_row(base, i, false))
+        .collect();
+    let albums: Vec<Value> = ALBUMS
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| hit(a.title) || hit(ARTISTS[a.artist].name))
+        .map(|(i, _)| album_card(base, i))
+        .collect();
+    let artists: Vec<Value> = ARTISTS
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| hit(a.name))
+        .map(|(i, _)| artist_row(base, i))
+        .collect();
     let mut sections = Vec::new();
     for (title, items) in [("Songs", songs), ("Albums", albums), ("Artists", artists)] {
         if !items.is_empty() {
             sections.push(shelf(title, items, None));
         }
     }
-    Some(json!({ "contents": { "tabbedSearchResultsRenderer": { "tabs": [{ "tabRenderer": { "title": "YT Music", "selected": true,
-        "content": { "sectionListRenderer": { "contents": sections } } } }] } } }))
+    Some(
+        json!({ "contents": { "tabbedSearchResultsRenderer": { "tabs": [{ "tabRenderer": { "title": "YT Music", "selected": true,
+        "content": { "sectionListRenderer": { "contents": sections } } } }] } } }),
+    )
 }
 
 fn account_menu(signed_in: bool) -> Option<Value> {
     if !signed_in {
         return Some(json!({ "actions": [] }));
     }
-    Some(json!({ "actions": [{ "openPopupAction": { "popup": { "multiPageMenuRenderer": { "header": { "activeAccountHeaderRenderer": {
+    Some(
+        json!({ "actions": [{ "openPopupAction": { "popup": { "multiPageMenuRenderer": { "header": { "activeAccountHeaderRenderer": {
         "accountName": runs(ACCOUNT_NAME),
         "channelHandle": runs("@mocklistener"),
-    } } } } } }] }))
+    } } } } } }] }),
+    )
 }
 
 fn player(st: &mut State, base: &str, req: &Value, headers: &HashMap<String, String>) -> Resp {
-    let vid = req.get("videoId").and_then(Value::as_str).unwrap_or("").to_string();
-    let client = req.pointer("/context/client/clientName").and_then(Value::as_str).unwrap_or("").to_string();
+    let vid = req
+        .get("videoId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let client = req
+        .pointer("/context/client/clientName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     *st.ytm.player_calls.entry(vid.clone()).or_default() += 1;
-    let playability = |status: &str, reason: &str| json_resp(200, &with_context(json!({ "playabilityStatus": { "status": status, "reason": reason } }), false));
+    let playability = |status: &str, reason: &str| {
+        json_resp(
+            200,
+            &with_context(
+                json!({ "playabilityStatus": { "status": status, "reason": reason } }),
+                false,
+            ),
+        )
+    };
     if !headers.contains_key("x-goog-visitor-id") {
         return playability("LOGIN_REQUIRED", "Sign in to confirm you’re not a bot");
     }
@@ -393,16 +609,24 @@ fn player(st: &mut State, base: &str, req: &Value, headers: &HashMap<String, Str
         return playability("ERROR", "This video is unavailable");
     }
     let len = audio_by_name("t03.m4a").map(|a| a.bytes.len()).unwrap_or(0);
-    let mut formats = vec![json!({ "itag": 251, "url": format!("{base}/ytm/videoplayback/{vid}?itag=251"), "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 140000, "contentLength": "9999", "audioQuality": "AUDIO_QUALITY_MEDIUM" })];
+    let mut formats = vec![
+        json!({ "itag": 251, "url": format!("{base}/ytm/videoplayback/{vid}?itag=251"), "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 140000, "contentLength": "9999", "audioQuality": "AUDIO_QUALITY_MEDIUM" }),
+    ];
     if !st.ytm.no_140.contains(&vid) {
         formats.push(json!({ "itag": 140, "url": format!("{base}/ytm/videoplayback/{vid}?itag=140&expire=1"), "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
             "bitrate": 130000, "contentLength": len.to_string(), "approxDurationMs": (song.secs * 1000).to_string(), "audioQuality": "AUDIO_QUALITY_MEDIUM" }));
     }
-    json_resp(200, &with_context(json!({
-        "playabilityStatus": { "status": "OK" },
-        "streamingData": { "adaptiveFormats": formats },
-        "videoDetails": { "videoId": vid, "title": song.title, "author": ARTISTS[song.artist].name, "lengthSeconds": song.secs.to_string() },
-    }), false))
+    json_resp(
+        200,
+        &with_context(
+            json!({
+                "playabilityStatus": { "status": "OK" },
+                "streamingData": { "adaptiveFormats": formats },
+                "videoDetails": { "videoId": vid, "title": song.title, "author": ARTISTS[song.artist].name, "lengthSeconds": song.secs.to_string() },
+            }),
+            false,
+        ),
+    )
 }
 
 fn stream(st: &mut State, vid: &str, range: Option<&str>) -> Resp {

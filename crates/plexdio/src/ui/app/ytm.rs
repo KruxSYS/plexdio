@@ -8,11 +8,11 @@
 use super::{setting_row, Msg, PlexdioApp};
 use crate::secure_store::SecretStore;
 use crate::ui::theme;
+use crate::ui::views::common::Route;
+use crate::ui::views::youtube::{self as yview, PageState};
 use crate::ytm::client::{Endpoints, YtClient};
 use crate::ytm::service::{Request, Response, Service};
 use crate::ytm::{auth, YtError};
-use crate::ui::views::common::Route;
-use crate::ui::views::youtube::{self as yview, PageState};
 use egui::RichText;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -92,7 +92,10 @@ impl YtState {
 
     /// The library tabs can load (signed in, or the stored sign-in is being checked).
     pub fn signed_in(&self) -> bool {
-        matches!(self.status, YtStatus::SignedIn(_) | YtStatus::Unreachable(_) | YtStatus::Checking)
+        matches!(
+            self.status,
+            YtStatus::SignedIn(_) | YtStatus::Unreachable(_) | YtStatus::Checking
+        )
     }
 
     /// Forget fetched pages (another account, or signed out).
@@ -115,7 +118,11 @@ fn page_key(yt: &str) -> &str {
 /// Is this a page of a YouTube album, artist or playlist (negative id)?
 pub fn yt_detail(route: &Route) -> Option<crate::library_model::Id> {
     match route {
-        Route::Album(id) | Route::Artist(id) | Route::Playlist(id) if crate::ytm::catalog::is_yt(*id) => Some(*id),
+        Route::Album(id) | Route::Artist(id) | Route::Playlist(id)
+            if crate::ytm::catalog::is_yt(*id) =>
+        {
+            Some(*id)
+        }
         _ => None,
     }
 }
@@ -123,11 +130,20 @@ pub fn yt_detail(route: &Route) -> Option<crate::library_model::Id> {
 /// The Settings status line (title, description) of a sign-in state.
 pub fn ytm_status_text(status: &YtStatus) -> (String, String) {
     match status {
-        YtStatus::SignedIn(name) => (format!("Signed in as {name}"), "Your library, likes and playlists show in the tab".into()),
+        YtStatus::SignedIn(name) => (
+            format!("Signed in as {name}"),
+            "Your library, likes and playlists show in the tab".into(),
+        ),
         YtStatus::Checking => ("Checking your sign-in…".into(), String::new()),
-        YtStatus::Expired => ("Sign-in expired".into(), "YouTube no longer accepts the saved sign-in".into()),
+        YtStatus::Expired => (
+            "Sign-in expired".into(),
+            "YouTube no longer accepts the saved sign-in".into(),
+        ),
         YtStatus::Unreachable(e) => ("Signed in (not confirmed)".into(), e.clone()),
-        YtStatus::SignedOut | YtStatus::Off => ("Signed out".into(), "Home and search work without an account; sign in for your library".into()),
+        YtStatus::SignedOut | YtStatus::Off => (
+            "Signed out".into(),
+            "Home and search work without an account; sign in for your library".into(),
+        ),
     }
 }
 
@@ -189,10 +205,15 @@ impl PlexdioApp {
         }
         let cookie = self.ytm.store.get();
         let (tx, ctx) = self.jobs.sender();
-        let service = Service::start(self.ytm.endpoints.clone(), cookie.clone(), Some(catalog_db_path()), move |r| {
-            let _ = tx.send(Msg::Ytm(r));
-            ctx.request_repaint();
-        });
+        let service = Service::start(
+            self.ytm.endpoints.clone(),
+            cookie.clone(),
+            Some(catalog_db_path()),
+            move |r| {
+                let _ = tx.send(Msg::Ytm(r));
+                ctx.request_repaint();
+            },
+        );
         self.audio_cache.set_resolver(Some(service.resolver()));
         self.ytm.status = if cookie.is_some() {
             service.request(Request::Account);
@@ -201,7 +222,14 @@ impl PlexdioApp {
             YtStatus::SignedOut
         };
         self.ytm.service = Some(service);
-        log::info!("YouTube Music on ({})", if cookie.is_some() { "checking the stored sign-in" } else { "signed out" });
+        log::info!(
+            "YouTube Music on ({})",
+            if cookie.is_some() {
+                "checking the stored sign-in"
+            } else {
+                "signed out"
+            }
+        );
     }
 
     /// Stop the worker and drop everything YouTube from the library model.
@@ -252,28 +280,41 @@ impl PlexdioApp {
             }
             Response::Page { key, result } => match result {
                 Ok(page) => {
-                    let Some(lib) = self.library.as_mut() else { return };
+                    let Some(lib) = self.library.as_mut() else {
+                        return;
+                    };
                     // Not a library_ver bump: that rebuilds Plex-side indexes (search, similar
                     // artists); YouTube pages are drawn straight from the catalog.
                     let view = lib.ext.ingest(&key, &page);
                     // Long lists (liked songs) come in parts: fetch the rest.
                     if let (Some(token), Some(s)) = (view.continuation.clone(), &self.ytm.service) {
                         self.ytm.more.insert(key.clone(), 1);
-                        s.request(Request::More { key: key.clone(), token });
+                        s.request(Request::More {
+                            key: key.clone(),
+                            token,
+                        });
                     }
                     self.ytm.pages.insert(key, PageState::Ready(view));
                 }
                 Err(e) => {
-                    self.ytm.pages.insert(key, PageState::Failed(page_error(&e)));
+                    self.ytm
+                        .pages
+                        .insert(key, PageState::Failed(page_error(&e)));
                 }
             },
             Response::More { key, result } => {
                 let Ok(page) = result else { return };
-                let Some(lib) = self.library.as_mut() else { return };
+                let Some(lib) = self.library.as_mut() else {
+                    return;
+                };
                 lib.ext.extend_playlist(&key, &page);
                 let n = self.ytm.more.entry(key.clone()).or_default();
                 *n += 1;
-                if let (Some(token), true, Some(s)) = (page.continuation.clone(), *n < MAX_MORE_PAGES, &self.ytm.service) {
+                if let (Some(token), true, Some(s)) = (
+                    page.continuation.clone(),
+                    *n < MAX_MORE_PAGES,
+                    &self.ytm.service,
+                ) {
                     s.request(Request::More { key, token });
                 }
             }
@@ -281,12 +322,16 @@ impl PlexdioApp {
                 let key = yview::search_key(&query);
                 match result {
                     Ok(page) => {
-                        let Some(lib) = self.library.as_mut() else { return };
+                        let Some(lib) = self.library.as_mut() else {
+                            return;
+                        };
                         let view = lib.ext.ingest(&key, &page);
                         self.ytm.pages.insert(key, PageState::Ready(view));
                     }
                     Err(e) => {
-                        self.ytm.pages.insert(key, PageState::Failed(page_error(&e)));
+                        self.ytm
+                            .pages
+                            .insert(key, PageState::Failed(page_error(&e)));
                     }
                 }
             }
@@ -392,7 +437,12 @@ impl PlexdioApp {
         });
     }
 
-    pub(super) fn ytm_signed_in(&mut self, attempt: u64, cookie: String, res: Result<String, YtError>) {
+    pub(super) fn ytm_signed_in(
+        &mut self,
+        attempt: u64,
+        cookie: String,
+        res: Result<String, YtError>,
+    ) {
         if attempt != self.ytm.attempt || self.ytm.service.is_none() {
             return;
         }
@@ -405,7 +455,10 @@ impl PlexdioApp {
                 if let Some(s) = &self.ytm.service {
                     s.client.set_cookie(Some(cookie));
                 }
-                log::info!("signed in to YouTube Music (stored in {})", self.ytm.store.describe());
+                log::info!(
+                    "signed in to YouTube Music (stored in {})",
+                    self.ytm.store.describe()
+                );
                 self.ytm.status = YtStatus::SignedIn(name);
                 self.ytm.reset_pages();
                 self.ytm.sign_in = None;
@@ -461,11 +514,18 @@ impl PlexdioApp {
 
     pub(super) fn settings_ytm(&mut self, ui: &mut egui::Ui) {
         let mut on = self.config.ytm_enabled;
-        setting_row(ui, "YouTube Music", Some("Adds a YouTube Music tab; its songs play in the same queue and playlists as Plex"), |ui| {
-            if theme::toggle(ui, &mut on).changed() {
-                // Applied after the row (needs &mut self).
-            }
-        });
+        setting_row(
+            ui,
+            "YouTube Music",
+            Some(
+                "Adds a YouTube Music tab; its songs play in the same queue and playlists as Plex",
+            ),
+            |ui| {
+                if theme::toggle(ui, &mut on).changed() {
+                    // Applied after the row (needs &mut self).
+                }
+            },
+        );
         if on != self.config.ytm_enabled {
             self.set_ytm_enabled(on);
         }
@@ -474,19 +534,31 @@ impl PlexdioApp {
         }
         let (title, desc) = ytm_status_text(&self.ytm.status);
         let mut action = None;
-        let signed = matches!(self.ytm.status, YtStatus::SignedIn(_) | YtStatus::Unreachable(_) | YtStatus::Checking);
-        setting_row(ui, &title, (!desc.is_empty()).then_some(desc.as_str()), |ui| {
-            if signed {
-                if theme::secondary_button(ui, "Sign out").clicked() {
-                    action = Some(false);
+        let signed = matches!(
+            self.ytm.status,
+            YtStatus::SignedIn(_) | YtStatus::Unreachable(_) | YtStatus::Checking
+        );
+        setting_row(
+            ui,
+            &title,
+            (!desc.is_empty()).then_some(desc.as_str()),
+            |ui| {
+                if signed {
+                    if theme::secondary_button(ui, "Sign out").clicked() {
+                        action = Some(false);
+                    }
+                } else {
+                    let label = if self.ytm.status == YtStatus::Expired {
+                        "Sign in again"
+                    } else {
+                        "Sign in"
+                    };
+                    if theme::primary_button(ui, label).clicked() {
+                        action = Some(true);
+                    }
                 }
-            } else {
-                let label = if self.ytm.status == YtStatus::Expired { "Sign in again" } else { "Sign in" };
-                if theme::primary_button(ui, label).clicked() {
-                    action = Some(true);
-                }
-            }
-        });
+            },
+        );
         match action {
             Some(true) => self.ytm_open_sign_in(false),
             Some(false) => self.ytm_sign_out(),
@@ -494,18 +566,37 @@ impl PlexdioApp {
         }
         if !cfg!(target_os = "android") {
             let found = crate::ytm::stream::ytdlp::path().is_some();
-            setting_row(ui, "yt-dlp", Some("Only used as a fallback when YouTube changes how songs stream"), |ui| {
-                ui.label(RichText::new(if found { "found" } else { "not found" }).color(if found { theme::TEXT } else { theme::TEXT_DIM }));
-            });
+            setting_row(
+                ui,
+                "yt-dlp",
+                Some("Only used as a fallback when YouTube changes how songs stream"),
+                |ui| {
+                    ui.label(
+                        RichText::new(if found { "found" } else { "not found" }).color(if found {
+                            theme::TEXT
+                        } else {
+                            theme::TEXT_DIM
+                        }),
+                    );
+                },
+            );
         }
     }
 
     /// The paste sign-in dialog (desktop, and Android's fallback).
     pub(super) fn ytm_sign_in_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.ytm.sign_in.take() else { return };
-        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(20)).corner_radius(theme::RADIUS);
+        let Some(mut d) = self.ytm.sign_in.take() else {
+            return;
+        };
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .inner_margin(egui::Margin::same(20))
+            .corner_radius(theme::RADIUS);
         let touch = self.is_touch();
-        let width = if touch { (ctx.content_rect().width() - 64.0).clamp(200.0, 560.0) } else { 520.0 };
+        let width = if touch {
+            (ctx.content_rect().width() - 64.0).clamp(200.0, 560.0)
+        } else {
+            520.0
+        };
         let mut submit = false;
         let mut cancel = false;
         let mut open_site = false;
@@ -561,7 +652,9 @@ impl PlexdioApp {
             });
         });
         if open_site && !crate::win::open_url(MUSIC_URL) {
-            d.error = Some(format!("Could not open a browser. Go to {MUSIC_URL} yourself."));
+            d.error = Some(format!(
+                "Could not open a browser. Go to {MUSIC_URL} yourself."
+            ));
         }
         if cancel || (modal.should_close() && !d.busy) {
             return;

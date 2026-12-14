@@ -10,11 +10,26 @@ pub const TOLERANCE_MS: u32 = 3_000;
 
 /// Words that mark a bracketed or dashed part of a title as decoration, not a different recording.
 /// "Live", "Acoustic", "Remix", "Demo" and the like are deliberately absent: those are different tracks.
-const DECORATION: &[&str] = &["remaster", "feat", "ft.", "featuring", "official", "audio", "explicit", "clean", "lyric", "bonus track", "single version", "album version", "deluxe"];
+const DECORATION: &[&str] = &[
+    "remaster",
+    "feat",
+    "ft.",
+    "featuring",
+    "official",
+    "audio",
+    "explicit",
+    "clean",
+    "lyric",
+    "bonus track",
+    "single version",
+    "album version",
+    "deluxe",
+];
 
 fn decoration(part: &str) -> bool {
     let p = part.to_lowercase();
-    DECORATION.iter().any(|d| p.contains(d)) || (p.trim().len() == 4 && p.trim().parse::<u32>().is_ok())
+    DECORATION.iter().any(|d| p.contains(d))
+        || (p.trim().len() == 4 && p.trim().parse::<u32>().is_ok())
 }
 
 /// Title folded for comparison: accents and case folded, decorative brackets and
@@ -69,24 +84,47 @@ pub fn norm_title(title: &str) -> String {
 
 /// Folded, alphanumerics only, single spaces.
 pub fn squash(s: &str) -> String {
-    let folded: String = s.chars().map(fold).map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    let folded: String = s
+        .chars()
+        .map(fold)
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Artist names of a credit, split on the usual separators.
 fn artist_names(credit: &str) -> Vec<String> {
     let mut s = credit.to_string();
-    for sep in [" feat. ", " ft. ", " featuring ", " & ", " x ", " and ", ", ", " / ", "; "] {
+    for sep in [
+        " feat. ",
+        " ft. ",
+        " featuring ",
+        " & ",
+        " x ",
+        " and ",
+        ", ",
+        " / ",
+        "; ",
+    ] {
         s = s.replace(sep, "\u{1}");
     }
-    s.split('\u{1}').map(squash).filter(|a| !a.is_empty()).collect()
+    s.split('\u{1}')
+        .map(squash)
+        .filter(|a| !a.is_empty())
+        .collect()
 }
 
 fn same_artist(yt: &[String], t: &Track) -> bool {
-    let plex: Vec<String> = artist_names(t.display_artist()).into_iter().chain(artist_names(&t.artist)).collect();
+    let plex: Vec<String> = artist_names(t.display_artist())
+        .into_iter()
+        .chain(artist_names(&t.artist))
+        .collect();
     // The first credited artist on both sides has to agree.
     let first_yt = yt.first();
-    first_yt.is_some_and(|a| plex.contains(a)) || plex.first().is_some_and(|p| yt.contains(p) && yt.first() == Some(p))
+    first_yt.is_some_and(|a| plex.contains(a))
+        || plex
+            .first()
+            .is_some_and(|p| yt.contains(p) && yt.first() == Some(p))
 }
 
 /// The one Plex track matching a YouTube song, if there is exactly one.
@@ -154,14 +192,20 @@ mod tests {
     }
 
     fn lib(tracks: Vec<Track>) -> LibraryModel {
-        LibraryModel { tracks, ..Default::default() }
+        LibraryModel {
+            tracks,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn titles_lose_decorations_but_not_versions() {
         assert_eq!(norm_title("Neon Rain (Remastered)"), "neon rain");
         assert_eq!(norm_title("Neon Rain - Remastered 2011"), "neon rain");
-        assert_eq!(norm_title("Get Lucky (feat. Pharrell Williams)"), "get lucky");
+        assert_eq!(
+            norm_title("Get Lucky (feat. Pharrell Williams)"),
+            "get lucky"
+        );
         assert_eq!(norm_title("Get Lucky feat. Pharrell"), "get lucky");
         assert_eq!(norm_title("Ça Va [2019]"), "ca va");
         assert_eq!(norm_title("Iron Gate (Live)"), "iron gate live");
@@ -171,8 +215,14 @@ mod tests {
 
     #[test]
     fn matches_one_track_within_three_seconds() {
-        let l = lib(vec![track(1, "Neon Rain", "Aurora Lines", 200), track(2, "Low Orbit", "Aurora Lines", 180)]);
-        assert_eq!(find(&l, "Neon Rain (Remastered)", "Aurora Lines", 202_500), Some(1));
+        let l = lib(vec![
+            track(1, "Neon Rain", "Aurora Lines", 200),
+            track(2, "Low Orbit", "Aurora Lines", 180),
+        ]);
+        assert_eq!(
+            find(&l, "Neon Rain (Remastered)", "Aurora Lines", 202_500),
+            Some(1)
+        );
         assert_eq!(find(&l, "Déjà vu", "Aurora Lines", 200_000), None);
         // 3.5 s off: no.
         assert_eq!(find(&l, "Neon Rain", "Aurora Lines", 203_500), None);
@@ -185,12 +235,23 @@ mod tests {
     #[test]
     fn featured_artists_and_accents_still_match() {
         let l = lib(vec![track(7, "Déjà Vu", "Déjà Vu Collective", 240)]);
-        assert_eq!(find(&l, "Deja Vu (feat. Someone)", "Deja Vu Collective & Someone", 241_000), Some(7));
+        assert_eq!(
+            find(
+                &l,
+                "Deja Vu (feat. Someone)",
+                "Deja Vu Collective & Someone",
+                241_000
+            ),
+            Some(7)
+        );
     }
 
     #[test]
     fn two_candidates_mean_no_match() {
-        let l = lib(vec![track(1, "Intro", "Band", 60), track(2, "Intro", "Band", 61)]);
+        let l = lib(vec![
+            track(1, "Intro", "Band", 60),
+            track(2, "Intro", "Band", 61),
+        ]);
         assert_eq!(find(&l, "Intro", "Band", 60_000), None);
     }
 }

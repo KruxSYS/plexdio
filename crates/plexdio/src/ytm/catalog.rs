@@ -49,7 +49,10 @@ pub fn video_id(t: &Track) -> Option<&str> {
 /// (the leading id lets the cache index show it as cached, like Plex tracks).
 pub fn source(t: &Track) -> Option<crate::audio::source::SourceSpec> {
     let vid = video_id(t)?;
-    Some(crate::audio::source::SourceSpec::YouTube { video_id: vid.to_string(), key: format!("{}_yt-{vid}.m4a", t.id) })
+    Some(crate::audio::source::SourceSpec::YouTube {
+        video_id: vid.to_string(),
+        key: format!("{}_yt-{vid}.m4a", t.id),
+    })
 }
 
 /// One entry of a YouTube page, as the UI shows it.
@@ -69,7 +72,16 @@ pub struct SectionView {
 
 impl SectionView {
     pub fn songs(&self) -> Vec<Id> {
-        self.entries.iter().filter_map(|e| if let Entry::Song(id) = e { Some(*id) } else { None }).collect()
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                if let Entry::Song(id) = e {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 }
 
@@ -131,7 +143,15 @@ impl ExtCatalog {
         if !self.artists.contains_key(&id) && !link.name.is_empty() {
             self.artists.insert(
                 id,
-                Artist { id, title: Arc::from(link.name.as_str()), sort_key: Arc::from(sort_key(&link.name).as_str()), thumb: None, genre: None, summary: None, added_at: 0 },
+                Artist {
+                    id,
+                    title: Arc::from(link.name.as_str()),
+                    sort_key: Arc::from(sort_key(&link.name).as_str()),
+                    thumb: None,
+                    genre: None,
+                    summary: None,
+                    added_at: 0,
+                },
             );
         }
         Some(id)
@@ -145,7 +165,11 @@ impl ExtCatalog {
     /// new row lacks them.
     pub fn add_song(&mut self, s: &Song) -> Id {
         let id = self.id(&s.video_id);
-        let album_id = s.album.as_ref().and_then(|a| a.id.as_deref()).map(|a| self.id(a));
+        let album_id = s
+            .album
+            .as_ref()
+            .and_then(|a| a.id.as_deref())
+            .map(|a| self.id(a));
         let artist_id = s.artists.iter().find_map(|a| self.link_artist(a));
         let artist = s.artist_line();
         let old = self.tracks.get(&id);
@@ -154,17 +178,35 @@ impl ExtCatalog {
             album_id: album_id.or(old.map(|t| t.album_id)).unwrap_or(0),
             artist_id: artist_id.or(old.map(|t| t.artist_id)).unwrap_or(0),
             title: Arc::from(s.title.as_str()),
-            album: s.album.as_ref().map(|a| Arc::from(a.name.as_str())).or_else(|| old.map(|t| t.album.clone())).unwrap_or_else(|| Arc::from("")),
-            artist: if artist.is_empty() { old.map(|t| t.artist.clone()).unwrap_or_else(|| Arc::from("")) } else { Arc::from(artist.as_str()) },
+            album: s
+                .album
+                .as_ref()
+                .map(|a| Arc::from(a.name.as_str()))
+                .or_else(|| old.map(|t| t.album.clone()))
+                .unwrap_or_else(|| Arc::from("")),
+            artist: if artist.is_empty() {
+                old.map(|t| t.artist.clone())
+                    .unwrap_or_else(|| Arc::from(""))
+            } else {
+                Arc::from(artist.as_str())
+            },
             track_artist: None,
             index: old.map(|t| t.index).unwrap_or(0),
             disc: 1,
             year: old.map(|t| t.year).unwrap_or(0),
-            duration_ms: if s.duration_ms > 0 { s.duration_ms } else { old.map(|t| t.duration_ms).unwrap_or(0) },
+            duration_ms: if s.duration_ms > 0 {
+                s.duration_ms
+            } else {
+                old.map(|t| t.duration_ms).unwrap_or(0)
+            },
             part_key: Some(Arc::from(format!("{PART_PREFIX}{}", s.video_id).as_str())),
             codec: Some(Arc::from("aac")),
             container: Some(Arc::from("mp4")),
-            thumb: s.thumb.as_deref().map(Arc::from).or_else(|| old.and_then(|t| t.thumb.clone())),
+            thumb: s
+                .thumb
+                .as_deref()
+                .map(Arc::from)
+                .or_else(|| old.and_then(|t| t.thumb.clone())),
             genre: None,
             view_count: 0,
             last_viewed_at: 0,
@@ -183,13 +225,22 @@ impl ExtCatalog {
         let thumb = c.thumb.as_deref().map(Arc::from);
         match c.kind {
             Kind::Album => {
-                let artist_id = c.artist.as_ref().and_then(|a| self.link_artist(a)).unwrap_or(0);
+                let artist_id = c
+                    .artist
+                    .as_ref()
+                    .and_then(|a| self.link_artist(a))
+                    .unwrap_or(0);
                 let old = self.albums.get(&id);
                 let album = Album {
                     id,
                     artist_id,
                     title: Arc::from(c.title.as_str()),
-                    artist: c.artist.as_ref().map(|a| Arc::from(a.name.as_str())).or_else(|| old.map(|a| a.artist.clone())).unwrap_or_else(|| Arc::from("")),
+                    artist: c
+                        .artist
+                        .as_ref()
+                        .map(|a| Arc::from(a.name.as_str()))
+                        .or_else(|| old.map(|a| a.artist.clone()))
+                        .unwrap_or_else(|| Arc::from("")),
                     year: c.year.or(old.map(|a| a.year)).unwrap_or(0),
                     thumb: thumb.or_else(|| old.and_then(|a| a.thumb.clone())),
                     genre: None,
@@ -242,7 +293,10 @@ impl ExtCatalog {
                     Item::Card(card) => self.add_card(card),
                 });
             }
-            out.push(SectionView { title: s.title.clone(), entries });
+            out.push(SectionView {
+                title: s.title.clone(),
+                entries,
+            });
         }
         out
     }
@@ -255,15 +309,25 @@ impl ExtCatalog {
         let h = page.header.as_ref();
         if key.starts_with("MPRE") {
             let id = self.id(key);
-            let artist_id = h.and_then(|h| h.artist.as_ref()).and_then(|a| self.link_artist(a)).unwrap_or(0);
+            let artist_id = h
+                .and_then(|h| h.artist.as_ref())
+                .and_then(|a| self.link_artist(a))
+                .unwrap_or(0);
             let year = h.and_then(|h| h.year).unwrap_or(0);
             let album_title = h.map(|h| h.title.clone()).unwrap_or_default();
-            let artist_name = h.and_then(|h| h.artist.as_ref()).map(|a| a.name.clone()).unwrap_or_default();
+            let artist_name = h
+                .and_then(|h| h.artist.as_ref())
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
             let thumb = h.and_then(|h| h.thumb.as_deref()).map(Arc::from);
             let old = self.albums.get(&id);
             let album = Album {
                 id,
-                artist_id: if artist_id != 0 { artist_id } else { old.map(|a| a.artist_id).unwrap_or(0) },
+                artist_id: if artist_id != 0 {
+                    artist_id
+                } else {
+                    old.map(|a| a.artist_id).unwrap_or(0)
+                },
                 title: Arc::from(album_title.as_str()),
                 artist: Arc::from(artist_name.as_str()),
                 year,
@@ -271,7 +335,9 @@ impl ExtCatalog {
                 genre: None,
                 leaf_count: songs.len() as u32,
                 added_at: 0,
-                summary: h.and_then(|h| h.description.clone()).map(String::into_boxed_str),
+                summary: h
+                    .and_then(|h| h.description.clone())
+                    .map(String::into_boxed_str),
             };
             let album_thumb = album.thumb.clone();
             self.albums.insert(id, album);
@@ -300,15 +366,37 @@ impl ExtCatalog {
             let old = self.artists.get(&id);
             let artist = Artist {
                 id,
-                title: Arc::from(if name.is_empty() { old.map(|a| a.title.to_string()).unwrap_or_default() } else { name.clone() }.as_str()),
+                title: Arc::from(
+                    if name.is_empty() {
+                        old.map(|a| a.title.to_string()).unwrap_or_default()
+                    } else {
+                        name.clone()
+                    }
+                    .as_str(),
+                ),
                 sort_key: Arc::from(sort_key(&name).as_str()),
-                thumb: h.and_then(|h| h.thumb.as_deref()).map(Arc::from).or_else(|| old.and_then(|a| a.thumb.clone())),
+                thumb: h
+                    .and_then(|h| h.thumb.as_deref())
+                    .map(Arc::from)
+                    .or_else(|| old.and_then(|a| a.thumb.clone())),
                 genre: None,
-                summary: h.and_then(|h| h.description.clone()).map(String::into_boxed_str),
+                summary: h
+                    .and_then(|h| h.description.clone())
+                    .map(String::into_boxed_str),
                 added_at: 0,
             };
             self.artists.insert(id, artist);
-            let albums: Vec<Id> = sections.iter().flat_map(|s| s.entries.iter()).filter_map(|e| if let Entry::Album(a) = e { Some(*a) } else { None }).collect();
+            let albums: Vec<Id> = sections
+                .iter()
+                .flat_map(|s| s.entries.iter())
+                .filter_map(|e| {
+                    if let Entry::Album(a) = e {
+                        Some(*a)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             for a in &albums {
                 if let Some(al) = self.albums.get_mut(a) {
                     if al.artist_id == 0 {
@@ -320,28 +408,63 @@ impl ExtCatalog {
             self.artist_albums.insert(id, albums);
             self.artist_songs.insert(id, songs);
         } else if key.starts_with("VL") || key == "FEmusic_liked_videos" {
-            let key = if key == "FEmusic_liked_videos" { LIKED } else { key };
+            let key = if key == "FEmusic_liked_videos" {
+                LIKED
+            } else {
+                key
+            };
             let id = self.id(key);
             let title = match (key, h) {
                 (LIKED, _) => "Liked songs".to_string(),
                 (_, Some(h)) => h.title.clone(),
-                _ => self.playlists.get(&id).map(|p| p.title.to_string()).unwrap_or_default(),
+                _ => self
+                    .playlists
+                    .get(&id)
+                    .map(|p| p.title.to_string())
+                    .unwrap_or_default(),
             };
-            let composite = h.and_then(|h| h.thumb.as_deref()).map(Arc::from).or_else(|| self.playlists.get(&id).and_then(|p| p.composite.clone()));
-            let duration_ms = songs.iter().filter_map(|t| self.tracks.get(t)).map(|t| t.duration_ms as u64).sum();
+            let composite = h
+                .and_then(|h| h.thumb.as_deref())
+                .map(Arc::from)
+                .or_else(|| self.playlists.get(&id).and_then(|p| p.composite.clone()));
+            let duration_ms = songs
+                .iter()
+                .filter_map(|t| self.tracks.get(t))
+                .map(|t| t.duration_ms as u64)
+                .sum();
             self.playlists.insert(
                 id,
-                Playlist { id, title: Arc::from(title.as_str()), smart: true, leaf_count: songs.len() as u32, duration_ms, composite, item_ids: vec![None; songs.len()], items: songs },
+                Playlist {
+                    id,
+                    title: Arc::from(title.as_str()),
+                    smart: true,
+                    leaf_count: songs.len() as u32,
+                    duration_ms,
+                    composite,
+                    item_ids: vec![None; songs.len()],
+                    items: songs,
+                },
             );
         }
-        PageView { sections, continuation: page.continuation.clone() }
+        PageView {
+            sections,
+            continuation: page.continuation.clone(),
+        }
     }
 
     /// Append a continuation page to a playlist (liked songs) and return the new songs.
     pub fn extend_playlist(&mut self, key: &str, page: &Page) -> Vec<Id> {
         let more: Vec<Id> = page.songs().map(|s| self.add_song(s)).collect();
-        let id = self.id(if key == "FEmusic_liked_videos" { LIKED } else { key });
-        let added: u64 = more.iter().filter_map(|t| self.tracks.get(t)).map(|t| t.duration_ms as u64).sum();
+        let id = self.id(if key == "FEmusic_liked_videos" {
+            LIKED
+        } else {
+            key
+        });
+        let added: u64 = more
+            .iter()
+            .filter_map(|t| self.tracks.get(t))
+            .map(|t| t.duration_ms as u64)
+            .sum();
         if let Some(p) = self.playlists.get_mut(&id) {
             p.items.extend(&more);
             p.item_ids.resize(p.items.len(), None);
@@ -356,7 +479,10 @@ impl ExtCatalog {
         let t = self.tracks.values().filter_map(|t| t.thumb.as_deref());
         let a = self.albums.values().filter_map(|a| a.thumb.as_deref());
         let r = self.artists.values().filter_map(|a| a.thumb.as_deref());
-        let p = self.playlists.values().filter_map(|p| p.composite.as_deref());
+        let p = self
+            .playlists
+            .values()
+            .filter_map(|p| p.composite.as_deref());
         t.chain(a).chain(r).chain(p).map(str::to_string).collect()
     }
 
@@ -396,21 +522,34 @@ impl CatalogDb {
     }
 
     fn now() -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
     }
 
     pub fn save_page(&self, key: &str, page: &Page) {
-        let Ok(json) = serde_json::to_string(page) else { return };
-        let _ = self.conn.execute("INSERT OR REPLACE INTO pages (key, json, at) VALUES (?1, ?2, ?3)", params![key, json, Self::now()]);
+        let Ok(json) = serde_json::to_string(page) else {
+            return;
+        };
+        let _ = self.conn.execute(
+            "INSERT OR REPLACE INTO pages (key, json, at) VALUES (?1, ?2, ?3)",
+            params![key, json, Self::now()],
+        );
         self.save_songs(page.songs());
     }
 
     pub fn save_songs<'a>(&self, songs: impl Iterator<Item = &'a Song>) {
         let now = Self::now();
-        let Ok(tx) = self.conn.unchecked_transaction() else { return };
+        let Ok(tx) = self.conn.unchecked_transaction() else {
+            return;
+        };
         for s in songs {
             if let Ok(json) = serde_json::to_string(s) {
-                let _ = tx.execute("INSERT OR REPLACE INTO songs (video_id, json, at) VALUES (?1, ?2, ?3)", params![s.video_id, json, now]);
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO songs (video_id, json, at) VALUES (?1, ?2, ?3)",
+                    params![s.video_id, json, now],
+                );
             }
         }
         let _ = tx.commit();
@@ -418,14 +557,28 @@ impl CatalogDb {
 
     /// A stored page and when it was fetched (unix seconds).
     pub fn page(&self, key: &str) -> Option<(Page, i64)> {
-        let row: (String, i64) = self.conn.query_row("SELECT json, at FROM pages WHERE key = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok()??;
+        let row: (String, i64) = self
+            .conn
+            .query_row("SELECT json, at FROM pages WHERE key = ?1", [key], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .ok()??;
         serde_json::from_str(&row.0).ok().map(|p| (p, row.1))
     }
 
     /// Every stored song, oldest first (so newer details win when they are added in order).
     pub fn songs(&self) -> Vec<Song> {
-        let Ok(mut st) = self.conn.prepare("SELECT json FROM songs ORDER BY at") else { return Vec::new() };
-        st.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(|r| r.ok()).filter_map(|j| serde_json::from_str(&j).ok()).collect()).unwrap_or_default()
+        let Ok(mut st) = self.conn.prepare("SELECT json FROM songs ORDER BY at") else {
+            return Vec::new();
+        };
+        st.query_map([], |r| r.get::<_, String>(0))
+            .map(|rows| {
+                rows.filter_map(|r| r.ok())
+                    .filter_map(|j| serde_json::from_str(&j).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Drop the oldest songs beyond the cap.
@@ -434,7 +587,9 @@ impl CatalogDb {
     }
 
     pub fn clear(&self) {
-        let _ = self.conn.execute_batch("DELETE FROM pages; DELETE FROM songs;");
+        let _ = self
+            .conn
+            .execute_batch("DELETE FROM pages; DELETE FROM songs;");
     }
 }
 
@@ -444,7 +599,17 @@ mod tests {
     use crate::ytm::{Header, Link, Section};
 
     fn song(v: &str, title: &str) -> Song {
-        Song { video_id: v.into(), title: title.into(), artists: vec![Link { name: "A".into(), id: Some("UCa".into()) }], album: None, duration_ms: 8000, thumb: None }
+        Song {
+            video_id: v.into(),
+            title: title.into(),
+            artists: vec![Link {
+                name: "A".into(),
+                id: Some("UCa".into()),
+            }],
+            album: None,
+            duration_ms: 8000,
+            thumb: None,
+        }
     }
 
     #[test]
@@ -474,17 +639,43 @@ mod tests {
     fn album_pages_fill_in_their_songs() {
         let mut c = ExtCatalog::default();
         let page = Page {
-            header: Some(Header { title: "Tidal Lights".into(), year: Some(2024), artist: Some(Link { name: "Neon Harbour".into(), id: Some("UCn".into()) }), ..Default::default() }),
-            sections: vec![Section { title: String::new(), items: vec![Item::Song(Song { artists: vec![], ..song("v1", "One") }), Item::Song(Song { artists: vec![], ..song("v2", "Two") })] }],
+            header: Some(Header {
+                title: "Tidal Lights".into(),
+                year: Some(2024),
+                artist: Some(Link {
+                    name: "Neon Harbour".into(),
+                    id: Some("UCn".into()),
+                }),
+                ..Default::default()
+            }),
+            sections: vec![Section {
+                title: String::new(),
+                items: vec![
+                    Item::Song(Song {
+                        artists: vec![],
+                        ..song("v1", "One")
+                    }),
+                    Item::Song(Song {
+                        artists: vec![],
+                        ..song("v2", "Two")
+                    }),
+                ],
+            }],
             continuation: None,
         };
         let view = c.ingest("MPREb_t", &page);
         let ids = view.songs();
         let album_id = c.id("MPREb_t");
         let album = c.albums[&album_id].clone();
-        assert_eq!((album.title.as_ref(), album.year, album.leaf_count), ("Tidal Lights", 2024, 2));
+        assert_eq!(
+            (album.title.as_ref(), album.year, album.leaf_count),
+            ("Tidal Lights", 2024, 2)
+        );
         let t = &c.tracks[&ids[1]];
-        assert_eq!((t.album.as_ref(), t.artist.as_ref(), t.index, t.album_id), ("Tidal Lights", "Neon Harbour", 2, album.id));
+        assert_eq!(
+            (t.album.as_ref(), t.artist.as_ref(), t.index, t.album_id),
+            ("Tidal Lights", "Neon Harbour", 2, album.id)
+        );
         // The linked artist can be opened before its page was loaded.
         assert_eq!(c.artists[&album.artist_id].title.as_ref(), "Neon Harbour");
         assert_eq!(video_id(t), Some("v2"));
@@ -494,9 +685,21 @@ mod tests {
     #[test]
     fn liked_songs_become_a_read_only_playlist_that_grows() {
         let mut c = ExtCatalog::default();
-        let p1 = Page { sections: vec![Section { title: "Liked".into(), items: vec![Item::Song(song("a", "A"))] }], ..Default::default() };
+        let p1 = Page {
+            sections: vec![Section {
+                title: "Liked".into(),
+                items: vec![Item::Song(song("a", "A"))],
+            }],
+            ..Default::default()
+        };
         c.ingest("FEmusic_liked_videos", &p1);
-        let p2 = Page { sections: vec![Section { title: String::new(), items: vec![Item::Song(song("b", "B"))] }], ..Default::default() };
+        let p2 = Page {
+            sections: vec![Section {
+                title: String::new(),
+                items: vec![Item::Song(song("b", "B"))],
+            }],
+            ..Default::default()
+        };
         c.extend_playlist("FEmusic_liked_videos", &p2);
         let liked = &c.playlists[&raw_id(LIKED)];
         assert!(liked.smart);
@@ -507,7 +710,13 @@ mod tests {
     #[test]
     fn db_round_trip_and_clear() {
         let db = CatalogDb::open_in_memory().unwrap();
-        let page = Page { sections: vec![Section { title: "S".into(), items: vec![Item::Song(song("a", "A"))] }], ..Default::default() };
+        let page = Page {
+            sections: vec![Section {
+                title: "S".into(),
+                items: vec![Item::Song(song("a", "A"))],
+            }],
+            ..Default::default()
+        };
         db.save_page("FEmusic_home", &page);
         assert_eq!(db.page("FEmusic_home").unwrap().0, page);
         assert_eq!(db.songs().len(), 1);
