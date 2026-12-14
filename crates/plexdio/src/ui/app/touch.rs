@@ -352,8 +352,8 @@ impl PlexdioApp {
             ui.add(egui::Label::new(RichText::new(&track.title).size(22.0).strong()).truncate());
             ui.add(egui::Label::new(RichText::new(format!("{} — {}", track.artist, track.album)).color(theme::TEXT_DIM)).truncate());
             ui.add_space(4.0);
-            // Rating: five stars (Plex ratings are two points per star).
-            ui.horizontal(|ui| {
+            // Rating: five stars (Plex ratings are two points per star); YouTube songs have none.
+            if !crate::ytm::catalog::is_yt(track.id) { ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for star in 1..=5u8 {
                     let filled = rating >= star * 2;
@@ -361,7 +361,7 @@ impl PlexdioApp {
                         cmds.push(SheetCmd::Bar(BarCmd::Rate(if rating == star * 2 { 0 } else { star * 2 })));
                     }
                 }
-            });
+            }); }
             // Seek bar across the width, times under it.
             let dur_ms = track.duration_ms.max(st.duration_ms);
             let dur = dur_ms as f64 / 1000.0;

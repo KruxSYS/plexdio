@@ -223,6 +223,9 @@ fn a_youtube_album_opens_and_plays() {
     h.page(yview::HOME);
     let album = raw_id("MPREb_mockTidalLights");
     h.app.navigate(Route::Album(album));
+    // The first frame asks for the page and shows the loading state.
+    h.frame();
+    assert!(matches!(h.app.ytm.pages.get("MPREb_mockTidalLights"), Some(PageState::Loading)), "{:?}", h.app.ytm.pages.get("MPREb_mockTidalLights"));
     h.page("MPREb_mockTidalLights");
     let ids = h.app.library.as_ref().unwrap().album_track_ids(album);
     assert_eq!(ids.len(), 4);

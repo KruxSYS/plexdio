@@ -3160,8 +3160,8 @@ impl PlexdioApp {
                     cmds.push(BarCmd::Queue);
                 }
                 // Star rating of the current track (Plex ratings are 2 points per star). Narrow
-                // windows rate from the track's context menu instead.
-                if wide {
+                // windows rate from the track's context menu instead. YouTube songs have none.
+                if wide && !crate::ytm::catalog::is_yt(track.id) {
                     ui.add_space(8.0);
                     let rating = self.library.as_ref().and_then(|l| l.track(track.id)).map_or(0u8, |t| (t.user_rating.clamp(0.0, 10.0)).round() as u8);
                     for star in (1..=5u8).rev() {

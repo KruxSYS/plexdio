@@ -128,8 +128,8 @@ pub fn artist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
     };
     let albums: Vec<&crate::library_model::Album> = albums.iter().filter_map(|a| lib.album(*a)).collect();
     let ids = lib.artist_track_ids(id);
-    let what = if yt { "top songs" } else { "tracks" };
-    let sub = format!("{}{} albums · {} {what}", a.genre.as_deref().map(|g| format!("{g} · ")).unwrap_or_default(), albums.len(), ids.len());
+    let noun = if yt { ("top song", "top songs") } else { ("track", "tracks") };
+    let sub = format!("{}{} · {}", a.genre.as_deref().map(|g| format!("{g} · ")).unwrap_or_default(), plural(albums.len(), "album", "albums"), plural(ids.len(), noun.0, noun.1));
     let mut open = None;
     let mut open_artist = None;
     // One scroll area for the whole page (like Spotify), so Discography is reachable in small
