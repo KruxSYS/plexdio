@@ -854,8 +854,9 @@ impl PlexdioApp {
         match LibraryDb::open(&path).and_then(|db| db.clear()) {
             Ok(()) => {
                 log::info!("library cache cleared");
-                self.library = Some(LibraryModel::default());
+                // YouTube first: it needs the catalog to find its covers.
                 self.ytm_clear_cache();
+                self.library = Some(LibraryModel::default());
                 self.mixes = Mixes::default();
                 self.mixes_dirty = true;
                 self.banner = Some(("Library cache cleared.".into(), false));
@@ -1528,22 +1529,14 @@ impl PlexdioApp {
         ui.add_space(8.0);
         let cat = route_category(&self.route);
         let mut go = None;
-        for (target, icon, label) in [
-            (Route::Home, Icon::Home, "Home"),
-            (Route::Search, Icon::Search, "Search"),
-            (Route::Library(LibTab::Albums), Icon::Library, "Library"),
-            (Route::Playlists, Icon::Playlist, "Playlists"),
-        ] {
+        for (target, icon, label) in self.nav_entries(false) {
             if nav_button(ui, route_category(&target) == cat, icon, label) {
-                go = Some(target);
+                go = Some(match (&target, &self.route) {
+                    // Back to the YouTube sub-tab last shown.
+                    (Route::YouTube(_), Route::YouTube(t)) => Route::YouTube(*t),
+                    _ => target,
+                });
             }
-        }
-        if self.ytm.enabled() && nav_button(ui, cat == 6, Icon::Stream, "YouTube Music") {
-            // Back to the sub-tab last shown.
-            go = Some(match &self.route {
-                Route::YouTube(t) => Route::YouTube(*t),
-                _ => Route::YouTube(super::views::common::YtTab::Home),
-            });
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(10.0);
@@ -1573,6 +1566,25 @@ impl PlexdioApp {
                 self.search.focus = true;
             }
         }
+    }
+
+    /// The main navigation entries: the sidebar's (`touch` false; Settings sits apart at its
+    /// bottom) or the touch tab bar's (with Settings). YouTube Music only while it is on.
+    pub fn nav_entries(&self, touch: bool) -> Vec<(Route, Icon, &'static str)> {
+        let mut v = vec![
+            (Route::Home, Icon::Home, "Home"),
+            (Route::Search, Icon::Search, "Search"),
+            (Route::Library(LibTab::Albums), Icon::Library, "Library"),
+            (Route::Playlists, Icon::Playlist, "Playlists"),
+        ];
+        if self.ytm.enabled() {
+            // A short label in the touch bar, so six fit on a phone.
+            v.push((Route::YouTube(super::views::common::YtTab::Home), Icon::Stream, if touch { "YouTube" } else { "YouTube Music" }));
+        }
+        if touch {
+            v.push((Route::Settings, Icon::Settings, "Settings"));
+        }
+        v
     }
 
     pub fn navigate(&mut self, r: Route) {

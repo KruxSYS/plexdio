@@ -10,7 +10,7 @@ use crate::config::RepeatMode;
 use crate::ui::icons::{self, Icon};
 use crate::ui::layout::{self, BackState, BackStep};
 use crate::ui::theme;
-use crate::ui::views::common::{fmt_duration, LibTab, Route, TouchView};
+use crate::ui::views::common::{fmt_duration, Route, TouchView};
 use egui::{Align2, FontId, Rect, RichText, Sense};
 
 #[derive(Default)]
@@ -196,17 +196,7 @@ impl PlexdioApp {
 
     /// Bottom navigation (or the rail): Home, Search, Library, Playlists, Settings.
     fn touch_nav(&mut self, ui: &mut egui::Ui, rail: bool) {
-        let mut items = vec![
-            (Route::Home, Icon::Home, "Home"),
-            (Route::Search, Icon::Search, "Search"),
-            (Route::Library(LibTab::Albums), Icon::Library, "Library"),
-            (Route::Playlists, Icon::Playlist, "Playlists"),
-            (Route::Settings, Icon::Settings, "Settings"),
-        ];
-        if self.ytm.enabled() {
-            // Before Settings; a short label so six fit on a phone.
-            items.insert(4, (Route::YouTube(crate::ui::views::common::YtTab::Home), Icon::Stream, "YouTube"));
-        }
+        let items = self.nav_entries(true);
         let area = ui.max_rect();
         let n = items.len() as f32;
         let cat = route_category(&self.route);

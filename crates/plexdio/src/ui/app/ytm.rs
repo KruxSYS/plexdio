@@ -144,9 +144,14 @@ impl PlexdioApp {
                 }
             }
         }
+        // Their covers too: on disk, queued and as textures.
         if let Some(lib) = self.library.as_mut() {
+            let thumbs = lib.ext.thumbs();
             lib.ext.clear();
+            let removed = self.art.purge(&thumbs);
+            log::info!("youtube cache cleared ({removed} cover files)");
         }
+        self.ytm.reset_pages();
     }
 }
 

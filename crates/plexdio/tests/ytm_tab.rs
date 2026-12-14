@@ -116,6 +116,8 @@ fn the_tab_is_hidden_and_silent_while_off() {
     let _g = serial();
     let mock = mock();
     let mut h = open(Config::default(), "off", &mock);
+    let has_tab = |a: &PlexdioApp, touch: bool| a.nav_entries(touch).iter().any(|(r, _, _)| matches!(r, Route::YouTube(_)));
+    assert!(!has_tab(&h.app, false) && !has_tab(&h.app, true), "no YouTube entry in the sidebar or the touch bar");
     h.app.navigate(Route::YouTube(YtTab::Home));
     assert_eq!(h.app.route, Route::Home, "the YouTube tab can't be opened while off");
     h.app.act(UiAction::YtSearch("static".into()));
@@ -126,6 +128,7 @@ fn the_tab_is_hidden_and_silent_while_off() {
 
     // Turning it off while on the tab (or one of its pages) goes back to Home.
     turn_on(&mut h, false);
+    assert!(has_tab(&h.app, false) && has_tab(&h.app, true), "the entry shows once it is on");
     h.app.navigate(Route::YouTube(YtTab::Home));
     let view = h.page(yview::HOME);
     let album = view.sections.iter().flat_map(|s| s.entries.iter()).find_map(|e| match e {
@@ -135,6 +138,7 @@ fn the_tab_is_hidden_and_silent_while_off() {
     h.app.navigate(Route::Album(album.expect("an album on Home")));
     h.app.set_ytm_enabled(false);
     assert_eq!(h.app.route, Route::Home);
+    assert!(!has_tab(&h.app, false) && !has_tab(&h.app, true));
     assert!(h.app.history.iter().all(|r| !matches!(r, Route::YouTube(_)) && !matches!(r, Route::Album(i) if *i < 0)), "{:?}", h.app.history);
     let before = youtube_requests(&mock);
     h.run_for(0.5);
@@ -288,4 +292,43 @@ fn youtube_rows_offer_only_the_queue_actions() {
     for e in [Play, PlayNext, AddToQueue, AddToPlaylist, Radio, GoToAlbum, GoToArtist, Download, TrackInfo, Rate] {
         assert!(all.contains(&e), "{e:?} missing for a Plex song: {all:?}");
     }
+}
+
+#[test]
+fn clearing_the_cache_wipes_youtube_pages_covers_and_catalog() {
+    use plexdio::cache::images::{disk_name, ArtKey};
+    use plexdio::ytm::catalog::CatalogDb;
+    let _g = serial();
+    let mock = mock();
+    let mut h = open(Config::default(), "clear", &mock);
+    turn_on(&mut h, false);
+    h.app.navigate(Route::YouTube(YtTab::Home));
+    h.page(yview::HOME);
+    let thumbs = h.app.library.as_ref().unwrap().ext.thumbs();
+    assert!(!thumbs.is_empty());
+    // Covers on disk: `<hash of server|thumb>_<size>.jpg`.
+    let prefixes: Vec<String> = thumbs.iter().map(|t| disk_name(mockplex::SERVER_ID, &ArtKey { thumb: t.clone(), size: 0 }).trim_end_matches("0.jpg").to_string()).collect();
+    let yt_files = || {
+        std::fs::read_dir(plexdio::paths::image_cache_dir())
+            .map(|rd| rd.flatten().filter(|e| prefixes.iter().any(|p| e.file_name().to_string_lossy().starts_with(p.as_str()))).count())
+            .unwrap_or(0)
+    };
+    let end = Instant::now() + Duration::from_secs(15);
+    while yt_files() == 0 {
+        assert!(Instant::now() < end, "no YouTube cover reached the disk cache");
+        h.run_for(0.2);
+    }
+    let db_path = plexdio::paths::cache_dir().join("ytm.sqlite");
+    assert!(CatalogDb::open(&db_path).unwrap().page(yview::HOME).is_some(), "the page was cached");
+
+    h.app.clear_library_cache();
+    assert!(h.app.ytm.pages.is_empty());
+    assert!(h.app.library.as_ref().unwrap().ext.tracks.is_empty());
+    assert_eq!(yt_files(), 0, "YouTube covers left on disk");
+    let end = Instant::now() + Duration::from_secs(5);
+    while CatalogDb::open(&db_path).unwrap().page(yview::HOME).is_some() {
+        assert!(Instant::now() < end, "ytm.sqlite still holds the page");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(CatalogDb::open(&db_path).unwrap().songs().is_empty());
 }

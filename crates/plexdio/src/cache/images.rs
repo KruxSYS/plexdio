@@ -131,6 +131,23 @@ impl ImageService {
         }
     }
 
+    /// Delete these images from the disk cache too (any size), and forget their requests.
+    /// Returns how many files were removed.
+    pub fn remove(&self, thumbs: &std::collections::HashSet<String>) -> usize {
+        self.forget(thumbs);
+        let server_id = self.shared.server.lock().ok().and_then(|s| s.as_ref().map(|s| s.0.clone())).unwrap_or_else(|| self.shared.offline_id.lock().map(|s| s.clone()).unwrap_or_default());
+        let prefixes: std::collections::HashSet<String> = thumbs.iter().map(|t| format!("{:016x}_", fnv(&format!("{server_id}|{t}")))).collect();
+        let Ok(rd) = std::fs::read_dir(&self.shared.dir) else { return 0 };
+        let mut n = 0;
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.len() > 17 && prefixes.contains(&name[..17]) && std::fs::remove_file(e.path()).is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Forget queued requests (e.g. when switching libraries).
     pub fn clear_queue(&self) {
         if let Ok(mut q) = self.shared.queue.lock() {

@@ -99,6 +99,14 @@ impl ArtCache {
         self.svc.forget(thumbs);
     }
 
+    /// Drop these images everywhere: textures, pending requests and the disk cache.
+    pub fn purge(&mut self, thumbs: &std::collections::HashSet<String>) -> usize {
+        self.textures.retain(|k, _| !thumbs.contains(&k.thumb));
+        self.failed.retain(|k, _| !thumbs.contains(&k.thumb));
+        self.pending.retain(|k| !thumbs.contains(&k.thumb));
+        self.svc.remove(thumbs)
+    }
+
     /// Drop all textures and pending state (library switch).
     pub fn reset(&mut self) {
         self.textures.clear();
