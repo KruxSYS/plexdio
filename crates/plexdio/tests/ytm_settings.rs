@@ -300,7 +300,12 @@ fn paste_sign_in_stores_the_cookie_and_sign_out_deletes_it() {
     h.until("signed in", 15, |a| {
         a.ytm.status == YtStatus::SignedIn(mock_ytm::ACCOUNT_NAME.into())
     });
-    assert_eq!(h.app.ytm.store.get().as_deref(), Some(mock_ytm::COOKIE));
+    // The pasted cookie is stored; the worker refreshes a new sign-in at once and saves the
+    // rotated copy over it (0.4.2), so it may already carry a renewed __Secure-3PSIDTS. Every pasted
+    // cookie must still be there. Compared without printing values (cookie values stay out of logs).
+    let stored = h.app.ytm.store.get().unwrap_or_default();
+    let pasted_kept = mock_ytm::COOKIE.split("; ").all(|kv| stored.split("; ").any(|s| s == kv));
+    assert!(pasted_kept, "the stored cookie lost part of the pasted one");
     let file =
         plexdio::paths::config_dir().join(format!("{}.secret", plexdio::ui::app::ytm::STORE_NAME));
     #[cfg(unix)]
