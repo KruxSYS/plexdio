@@ -44,6 +44,8 @@ pub struct YtFaults {
     pub stream_calls: HashMap<String, u32>,
     /// Videos listed without a length (like queue/radio/Home entries); `/player` still has one.
     pub no_length: HashSet<String>,
+    /// Every InnerTube call answers 503 (a YouTube outage).
+    pub server_error: bool,
     /// The next this many signed-in checks answer signed out (a hiccup), then it works again.
     pub signed_out_once: u32,
     /// `__Secure-3PSIDTS` rotations sent so far (`Set-Cookie` on signed-in answers and on
@@ -120,6 +122,21 @@ pub static ALBUMS: &[Album] = &[
         year: 2025,
     },
 ];
+
+/// A video no list shows (so no `lengthText` anywhere, like a radio or queue entry), which
+/// `/player` and the stream still serve: the app must learn its length from the stream.
+pub static NOLEN: Song = Song {
+    id: "ytm-nolen",
+    title: "No Length Given",
+    artist: 1,
+    album: None,
+    secs: 8,
+};
+
+/// A fixture song by video id, including [`NOLEN`].
+fn song_by_id(vid: &str) -> Option<&'static Song> {
+    SONGS.iter().chain(std::iter::once(&NOLEN)).find(|s| s.id == vid)
+}
 
 /// All fixture songs are 8 s long (they all stream `t03.m4a`), except where noted.
 pub static SONGS: &[Song] = &[
@@ -240,6 +257,7 @@ pub fn route(
             let r = status(if ok { 200 } else { 401 });
             Some(if ok { rotate(st, r) } else { r })
         }
+        ["youtubei", "v1", ..] if st.ytm.server_error => Some(status(503)),
         ["youtubei", "v1", rest @ ..] => {
             let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             let mut signed_in = signed_in(st, headers);
@@ -657,7 +675,7 @@ fn player(st: &mut State, base: &str, req: &Value, headers: &HashMap<String, Str
     if st.ytm.dead_clients.contains(&client) {
         return playability("UNPLAYABLE", "This content isn’t available.");
     }
-    let Some(song) = SONGS.iter().find(|s| s.id == vid) else {
+    let Some(song) = song_by_id(&vid) else {
         return playability("ERROR", "This video is unavailable");
     };
     if st.ytm.bad_videos.contains(&vid) {
@@ -693,7 +711,7 @@ fn stream(st: &mut State, vid: &str, range: Option<&str>) -> Resp {
         st.ytm.forbidden_streams -= 1;
         return status(403);
     }
-    if !SONGS.iter().any(|s| s.id == vid) {
+    if song_by_id(vid).is_none() {
         return status(404);
     }
     let bytes = audio_by_name("t03.m4a").map(|a| a.bytes).unwrap_or(&[]);

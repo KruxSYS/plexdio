@@ -62,6 +62,8 @@ pub struct ResolvedStream {
     pub url: String,
     /// `User-Agent` to download it with (the client that resolved it).
     pub user_agent: String,
+    /// Length from the stream's format (`approxDurationMs`, or size / bitrate), when known.
+    pub duration_ms: Option<u64>,
 }
 
 /// Turns a YouTube video id into a stream URL (see `ytm::stream`). Set on the cache by the app
@@ -522,6 +524,8 @@ struct CacheShared {
     evicting: Mutex<()>,
     /// Resolves YouTube songs; `None` while YouTube Music is off.
     resolver: ResolverSlot,
+    /// Stream lengths learned when resolving, by video id (for songs listed without one).
+    durations: Mutex<HashMap<String, u64>>,
 }
 
 /// Track id of a cache file (`<id>_<ext>.audio` / `<id>_t320_mp3.audio`).
@@ -546,6 +550,11 @@ impl AudioCache {
         if let Ok(mut r) = self.shared.resolver.0.write() {
             *r = resolver;
         }
+    }
+
+    /// The length a YouTube song's resolved stream reported, if it has been resolved.
+    pub fn stream_duration(&self, video_id: &str) -> Option<u64> {
+        self.shared.durations.lock().ok()?.get(video_id).copied()
     }
 
     fn resolver(&self) -> Option<Arc<dyn StreamResolver>> {
@@ -748,6 +757,9 @@ impl AudioCache {
                 };
                 let resolver = self.resolver().ok_or_else(|| "YouTube Music is turned off".to_string())?;
                 let r = resolver.resolve(video_id)?;
+                if let (Some(d), Ok(mut m)) = (r.duration_ms, self.shared.durations.lock()) {
+                    m.insert(video_id.clone(), d);
+                }
                 let fetch = Fetch::Chunked { url: r.url, user_agent: r.user_agent, video_id: video_id.clone(), resolver };
                 self.open_streaming(http, fetch, key, path).map(|s| (s, Origin::Stream))
             }
@@ -1436,7 +1448,7 @@ mod tests {
 
     impl StreamResolver for FixedResolver {
         fn resolve(&self, _video_id: &str) -> Result<ResolvedStream, String> {
-            Ok(ResolvedStream { url: self.0.clone(), user_agent: "test".into() })
+            Ok(ResolvedStream { url: self.0.clone(), user_agent: "test".into(), duration_ms: None })
         }
     }
 

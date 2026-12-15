@@ -339,6 +339,21 @@ fn open_source(cache: &AudioCache, http: &Http, spec: &TrackSpec, rate: u32) -> 
     Ok(decoder)
 }
 
+/// A track's length for the timeline, first known of: the metadata, the resolved stream
+/// (`approxDurationMs` or size / bitrate), the decoder's frame count. 0 = still unknown.
+pub fn fallback_duration(meta_ms: u64, resolved_ms: Option<u64>, total_frames: Option<u64>, out_rate: u32) -> u64 {
+    if meta_ms > 0 {
+        return meta_ms;
+    }
+    if let Some(d) = resolved_ms.filter(|&d| d > 0) {
+        return d;
+    }
+    match (total_frames, out_rate) {
+        (Some(f), r) if f > 0 && r > 0 => f * 1000 / r as u64,
+        _ => 0,
+    }
+}
+
 fn make_active(spec: TrackSpec, decoder: TrackDecoder, rate: u32, normalization: bool, crossfade_ms: u32, fell_back: bool) -> Active {
     let total_frames = decoder.total_frames();
     let fade_len = if crossfade_ms == 0 || total_frames.is_none() {
@@ -1208,7 +1223,33 @@ impl PlayerCore {
         self.snapshot_gen += 1;
     }
 
+    /// A song listed without a length (YouTube queue, radio and Home entries) gets one as soon
+    /// as the stream or the decoder knows it; it is kept in its queue entry too.
+    fn learn_duration(&mut self) {
+        let slot = self.cur_slot();
+        let Some(a) = self.current.as_mut() else { return };
+        if a.spec.duration_ms > 0 {
+            return;
+        }
+        let resolved = match &a.spec.source {
+            SourceSpec::YouTube { video_id, .. } => self.cache.stream_duration(video_id),
+            _ => None,
+        };
+        let d = fallback_duration(0, resolved, a.total_frames, a.decoder.out_rate());
+        if d == 0 {
+            return;
+        }
+        log::info!("duration fallback: “{}” is {d} ms ({})", a.spec.title, if resolved.is_some() { "stream" } else { "decoder" });
+        a.spec.duration_ms = d;
+        let id = a.spec.id;
+        if let Some(q) = slot.and_then(|s| self.queue.get_mut(s)).filter(|q| q.id == id && q.duration_ms == 0) {
+            q.duration_ms = d;
+            self.snapshot_dirty = true;
+        }
+    }
+
     pub fn status(&mut self) -> PlaybackStatus {
+        self.learn_duration();
         self.refresh_snapshot();
         let track = self.current.as_ref().map(Active::info);
         let duration_ms = track.as_ref().map_or(0, |t| t.duration_ms);
@@ -1539,6 +1580,28 @@ mod tests {
         // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!("plexdio-engine-test-{}", std::process::id()));
         AudioCache::new(dir, 64 << 20, false)
+    }
+
+    #[test]
+    fn duration_fallback_order() {
+        // Metadata wins, then the resolved stream, then the decoder's frame count.
+        assert_eq!(fallback_duration(227_000, Some(1), Some(48_000), 48_000), 227_000);
+        assert_eq!(fallback_duration(0, Some(8_000), Some(48_000), 48_000), 8_000);
+        assert_eq!(fallback_duration(0, None, Some(96_000), 48_000), 2_000);
+        assert_eq!(fallback_duration(0, Some(0), Some(48_000), 48_000), 1_000);
+        assert_eq!(fallback_duration(0, None, None, 48_000), 0);
+        assert_eq!(fallback_duration(0, None, Some(10), 0), 0);
+    }
+
+    #[test]
+    fn stream_duration_from_the_format() {
+        use serde_json::json;
+        let f = json!({ "approxDurationMs": "227000", "bitrate": 130000, "contentLength": "3000000" });
+        assert_eq!(crate::ytm::stream::format_duration(&f, Some(3_000_000)), Some(227_000));
+        // No approxDurationMs: size / bitrate (averageBitrate preferred).
+        let f = json!({ "bitrate": 130000, "averageBitrate": 128000 });
+        assert_eq!(crate::ytm::stream::format_duration(&f, Some(3_200_000)), Some(200_000));
+        assert_eq!(crate::ytm::stream::format_duration(&json!({}), Some(1)), None);
     }
 
     fn spec(file: &str, gain_db: Option<f32>) -> TrackSpec {
@@ -2250,6 +2313,29 @@ mod tests {
                 }
             }
             played
+        }
+
+        #[test]
+        fn a_youtube_song_listed_without_a_length_gets_one() {
+            let mock = MockServer::start(MockConfig::default()).unwrap();
+            let (cache, dir) = temp_cache("nolen", 1 << 30, true);
+            with_resolver(&cache, &mock);
+            let mut core = core_with(cache.clone());
+            let song = yt("no length", mockplex::ytm::NOLEN.id);
+            assert_eq!(song.duration_ms, 0, "listed without a length");
+            core.handle(Command::PlayPlaylist(vec![song], 0));
+            let mut spins = 0;
+            while core.status().duration_ms == 0 && core.state == PlayState::Playing {
+                spins += 1;
+                assert!(spins < 80_000, "no duration while playing");
+                core.pump();
+            }
+            let st = core.status();
+            eprintln!("player status: duration_ms={} position_ms={}", st.duration_ms, st.position_ms);
+            assert_eq!(st.duration_ms, 8000, "the stream's approxDurationMs");
+            assert_eq!(st.track.as_ref().map(|t| t.duration_ms), Some(8000));
+            assert_eq!(st.queue[0].info.duration_ms, 8000, "kept in the queue entry");
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         #[test]

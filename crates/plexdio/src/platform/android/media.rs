@@ -29,6 +29,8 @@ struct Last {
     artist: String,
     playing: bool,
     position_ms: u64,
+    /// Sent again when it changes (a YouTube song's length can arrive after it starts).
+    duration_ms: u64,
     at: Instant,
 }
 
@@ -69,6 +71,7 @@ pub fn update(title: &str, artist: &str, album: &str, position_ms: u64, duration
             l.title != title
                 || l.artist != artist
                 || l.playing != playing
+                || l.duration_ms != duration_ms
                 || (playing && now.duration_since(l.at) >= REFRESH)
                 || (!playing && l.position_ms.abs_diff(position_ms) > 1500)
         }
@@ -78,7 +81,7 @@ pub fn update(title: &str, artist: &str, album: &str, position_ms: u64, duration
     }
     let ok = super::jni_call::update_playback(title, artist, album, position_ms, duration_ms, playing);
     if ok {
-        *last = Some(Last { title: title.to_string(), artist: artist.to_string(), playing, position_ms, at: now });
+        *last = Some(Last { title: title.to_string(), artist: artist.to_string(), playing, position_ms, duration_ms, at: now });
     } else {
         // The activity was not there yet (or the call failed): try again on the next frame.
         *last = None;

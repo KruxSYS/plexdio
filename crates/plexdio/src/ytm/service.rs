@@ -233,3 +233,80 @@ impl Service {
         Arc::new(super::stream::Resolver(self.client.clone()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mockplex::{ytm, MockConfig, MockServer};
+    use std::sync::mpsc::Receiver;
+
+    fn start(url: &str) -> (Service, Receiver<Response>) {
+        let (tx, rx) = channel();
+        let s = Service::start(Endpoints::single(url), Some(ytm::COOKIE.into()), None, move |r| {
+            let _ = tx.send(r);
+        });
+        (s, rx)
+    }
+
+    /// Ask for Home; every response up to its answer, then the rest after the worker stops.
+    fn home(s: Service, rx: &Receiver<Response>) -> Vec<Response> {
+        s.request(Request::Page("FEmusic_home".into()));
+        let mut out = Vec::new();
+        loop {
+            let r = rx.recv_timeout(Duration::from_secs(20)).expect("no answer");
+            let done = matches!(r, Response::Page { .. });
+            out.push(r);
+            if done {
+                break;
+            }
+        }
+        drop(s);
+        while let Ok(r) = rx.recv_timeout(Duration::from_secs(2)) {
+            out.push(r);
+        }
+        out
+    }
+
+    #[test]
+    fn one_signed_out_answer_is_not_an_expiry() {
+        let mock = MockServer::start(MockConfig::default()).unwrap();
+        mock.with_ytm(|f| f.signed_out_once = 1);
+        let (s, rx) = start(&mock.url);
+        let out = home(s, &rx);
+        assert!(out.iter().all(|r| !r.signed_out()), "{out:?}");
+        assert!(matches!(&out[0], Response::Page { result: Ok(_), .. }));
+        // The rotated session reaches the store, and SAPISID stays.
+        let saved = out.iter().find_map(|r| match r {
+            Response::Cookie(c) => Some(c.0.clone()),
+            _ => None,
+        });
+        let saved = saved.expect("rotated cookie not saved");
+        assert!(saved.contains(&format!("__Secure-3PSIDTS={}", ytm::ROTATED_PREFIX)));
+        assert!(saved.contains("SAPISID=mock-sapisid"));
+        assert!(!format!("{out:?}").contains(ytm::ROTATED_PREFIX), "Debug shows the cookie");
+    }
+
+    #[test]
+    fn outages_and_network_errors_are_not_an_expiry() {
+        let mock = MockServer::start(MockConfig::default()).unwrap();
+        mock.with_ytm(|f| f.server_error = true);
+        let (s, rx) = start(&mock.url);
+        let out = home(s, &rx);
+        assert!(matches!(&out[0], Response::Page { result: Err(YtError::Http(503)), .. }), "{out:?}");
+        assert!(out.iter().all(|r| !r.signed_out()));
+        // Nothing listens on port 9 (discard): a network error.
+        let (s, rx) = start("http://127.0.0.1:9");
+        let out = home(s, &rx);
+        assert!(matches!(&out[0], Response::Page { result: Err(YtError::Network(_)), .. }), "{out:?}");
+        assert!(out.iter().all(|r| !r.signed_out()));
+    }
+
+    #[test]
+    fn a_session_that_stays_signed_out_expires() {
+        let mock = MockServer::start(MockConfig::default()).unwrap();
+        mock.with_ytm(|f| f.expired = true);
+        let (s, rx) = start(&mock.url);
+        let out = home(s, &rx);
+        assert!(out[0].signed_out(), "{out:?}");
+    }
+}

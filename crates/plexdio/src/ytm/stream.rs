@@ -134,11 +134,13 @@ pub struct Resolved {
     pub user_agent: &'static str,
     /// Which client (or "yt-dlp") resolved it.
     pub via: &'static str,
+    /// Length of the audio: the format's `approxDurationMs`, else size / bitrate.
+    pub duration_ms: Option<u64>,
 }
 
 /// The AAC stream of a player response for quality `q` (the preferred itag, else the closest AAC
-/// format), or why there is none. Returns the URL, length and itag.
-pub fn pick(v: &Value, q: YtQuality) -> Result<(String, Option<u64>, u64)> {
+/// format), or why there is none. Returns the URL, length, itag and duration (ms).
+pub fn pick(v: &Value, q: YtQuality) -> Result<(String, Option<u64>, u64, Option<u64>)> {
     let status = v
         .pointer("/playabilityStatus/status")
         .and_then(Value::as_str)
@@ -184,7 +186,21 @@ pub fn pick(v: &Value, q: YtQuality) -> Result<(String, Option<u64>, u64)> {
         .get("contentLength")
         .and_then(Value::as_str)
         .and_then(|s| s.parse().ok());
-    Ok((url, len, itag))
+    Ok((url, len, itag, format_duration(f, len)))
+}
+
+/// A format's duration in ms: `approxDurationMs`, else `contentLength * 8000 / bitrate`.
+pub fn format_duration(f: &Value, len: Option<u64>) -> Option<u64> {
+    let approx = f
+        .get("approxDurationMs")
+        .and_then(|d| d.as_str().and_then(|s| s.parse().ok()).or_else(|| d.as_u64()))
+        .filter(|&d: &u64| d > 0);
+    let bitrate = f
+        .get("averageBitrate")
+        .or_else(|| f.get("bitrate"))
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0);
+    approx.or_else(|| Some(len? * 8000 / bitrate?))
 }
 
 /// Resolve a video through the client table, then yt-dlp (desktop, when installed).
@@ -193,13 +209,14 @@ pub fn resolve(client: &YtClient, video_id: &str) -> Result<Resolved> {
     let mut last = YtError::Unplayable("no stream client configured".into());
     for (round, c) in CLIENTS.iter().enumerate() {
         match client.player(c, video_id).and_then(|v| pick(&v, q)) {
-            Ok((url, length, itag)) => {
+            Ok((url, length, itag, duration_ms)) => {
                 log::info!("youtube: {video_id} resolved via {} (itag {itag}, quality {q:?})", c.key);
                 return Ok(Resolved {
                     url,
                     length,
                     user_agent: c.user_agent,
                     via: c.key,
+                    duration_ms,
                 });
             }
             Err(e) => {
@@ -232,6 +249,7 @@ impl crate::audio::source::StreamResolver for Resolver {
             .map(|r| crate::audio::source::ResolvedStream {
                 url: r.url,
                 user_agent: r.user_agent.to_string(),
+                duration_ms: r.duration_ms,
             })
             .map_err(|e| e.to_string())
     }
@@ -329,6 +347,8 @@ pub mod ytdlp {
                     length: None,
                     user_agent: super::super::client::BROWSER_UA,
                     via: "yt-dlp",
+                    // `-g` prints only the URL: the decoder supplies the length (engine fallback).
+                    duration_ms: None,
                 })
             }
             None => {
@@ -358,8 +378,9 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let (url, len, itag) = pick(&v, YtQuality::High).unwrap();
+        let (url, len, itag, dur) = pick(&v, YtQuality::High).unwrap();
         assert!(url.contains("itag=140") && itag == 140);
+        assert!(dur.unwrap() > 1000);
         assert!(len.unwrap() > 1_000_000);
     }
 
