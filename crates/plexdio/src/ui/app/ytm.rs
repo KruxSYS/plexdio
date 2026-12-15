@@ -300,6 +300,9 @@ impl PlexdioApp {
             Response::Page { key, result } => match result {
                 Ok(page) => {
                     let Some(lib) = self.library.as_mut() else {
+                        // Arrived before the library (Plex Home asks at startup): ask again
+                        // once there is one, instead of staying "loading".
+                        self.ytm.pages.remove(&key);
                         return;
                     };
                     // Not a library_ver bump: that rebuilds Plex-side indexes (search, similar
@@ -342,6 +345,7 @@ impl PlexdioApp {
                 match result {
                     Ok(page) => {
                         let Some(lib) = self.library.as_mut() else {
+                            self.ytm.pages.remove(&key);
                             return;
                         };
                         let view = lib.ext.ingest(&key, &page);
@@ -372,7 +376,8 @@ impl PlexdioApp {
 
     /// Before drawing: fetch what the current page shows.
     pub(super) fn ytm_prepare(&mut self) {
-        if self.ytm.service.is_none() {
+        // Pages are kept in the library model: nothing to ask for before there is one.
+        if self.ytm.service.is_none() || self.library.is_none() {
             return;
         }
         match self.route.clone() {

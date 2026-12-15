@@ -172,6 +172,7 @@ fn off_by_default_means_no_youtube_at_all() {
     h.app.navigate(Route::Home);
     h.run_for(0.5);
     assert!(h.app.ytm.service.is_none(), "no worker while off");
+    assert!(h.app.ytm.pages.is_empty(), "no YouTube Music section on Home while off");
     assert_eq!(h.app.ytm.status, YtStatus::Off);
     assert_eq!(
         youtube_requests(&mock),
