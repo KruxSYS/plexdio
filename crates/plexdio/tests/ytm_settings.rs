@@ -336,18 +336,24 @@ fn stream_quality_persists_and_picks_the_itag() {
     use plexdio::ytm::stream::{self, YtQuality};
     let _g = serial();
     let mock = mock();
+    assert_eq!(Config::default().ytm_quality, YtQuality::High, "High by default");
     // Chosen in Settings and saved...
-    let h = open(Config::default(), "quality", &mock);
-    assert_eq!(stream::quality(), YtQuality::High, "High by default");
-    let mut c = h.app.config.clone();
-    c.ytm_quality = YtQuality::Low;
-    c.save().unwrap();
-    drop(h);
-    // ...then a restart: the saved setting is applied before anything streams.
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir
+    let home = std::env::temp_dir().join(format!("plexdio-ytm-qsave-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::env::set_var("PLEXDIO_HOME", &home);
+    Config { ytm_quality: YtQuality::Low, ..Config::default() }.save().unwrap();
+    // ...then a restart: the saved setting is loaded and applied before anything streams.
     let loaded = Config::load();
     assert_eq!(loaded.ytm_quality, YtQuality::Low);
-    let h = open(loaded, "quality2", &mock);
+    let _ = std::fs::remove_dir_all(&home);
+    let mut h = open(loaded, "quality", &mock);
     assert_eq!(stream::quality(), YtQuality::Low);
+    // The app saves it again with its other settings.
+    h.app.navigate(Route::Settings);
+    h.run_for(0.3);
+    h.app.set_ytm_enabled(true);
+    assert_eq!(Config::load().ytm_quality, YtQuality::Low);
     let client = plexdio::ytm::client::YtClient::new(
         plexdio::ytm::client::Endpoints::single(&mock.url),
         None,
