@@ -10,6 +10,33 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-15
+
+A YouTube Music sign-in that stays signed in. For Windows, Linux and Android.
+
+### Fixed
+
+- **The YouTube Music sign-in no longer expires after about an hour.** Plexdio now renews the
+  session every 10 minutes, as Google asks its own pages to (it used to wait 45). It also renews it
+  at start-up, after a new sign-in and after the computer slept. Renewed cookies were lost when
+  Google answered through a redirect; every step is now kept.
+- **A restart no longer brings back an old sign-in (Windows).** A cookie bigger than Credential
+  Manager's 2560-byte limit went to the encrypted fallback file, but the older copy in Credential
+  Manager stayed and was the one read at start-up. Now the newer copy wins and the other is removed.
+  Plexdio saves the renewed cookie itself, also when YouTube Music stops.
+- **Only YouTube's own cookies go into the sign-in.** Cookies from anonymous requests and from
+  other domains no longer mix into it, and a 401 on a request without the cookie is no longer
+  taken for a lost sign-in.
+- **Expiry is decided only after two refresh rounds both fail.** The log now says why, naming the
+  renewed cookies but never their values. If Google rejected the session because the browser it
+  was copied from used it again, the banner says so.
+
+### Changed
+
+- **Copy the cookie from a private window.** The sign-in dialog now says to copy it from a private
+  (incognito) window and to close that window afterwards. An open browser keeps renewing the same
+  session, and Google then stops accepting the copy in Plexdio.
+
 ## [0.4.1] - 2026-12-15
 
 Two YouTube Music fixes. For Windows, Linux and Android.
