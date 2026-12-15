@@ -10,6 +10,10 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+YouTube Music without an account. For Windows, Linux and Android.
+
 ### Removed
 
 - **The YouTube Music sign-in.** It kept expiring, so YouTube Music now works without an account:
