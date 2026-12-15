@@ -20,12 +20,8 @@ pub enum LibTab {
 /// Sub-tabs of the YouTube Music tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YtTab {
+    /// YouTube Music's Home (the only page: there is no account, so no library tabs).
     Home,
-    /// Liked songs.
-    Songs,
-    Albums,
-    Artists,
-    Playlists,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,8 +100,6 @@ pub enum UiAction {
     RetryDownloads,
     /// Search YouTube Music (an empty query goes back to the tab).
     YtSearch(String),
-    /// Open the YouTube Music sign-in.
-    YtSignIn,
     /// Fetch a YouTube Music page again (after an error).
     YtRetry(String),
 }
@@ -237,9 +231,6 @@ pub struct ViewCtx<'a> {
     pub cached: &'a std::collections::HashSet<Id>,
     /// Touch layout state; `None` in the desktop layout.
     pub touch: Option<&'a mut TouchView>,
-    /// YouTube Music playlists of the signed-in account, listed after the Plex ones on the
-    /// Playlists page (empty while YouTube Music is off).
-    pub yt_playlists: &'a [Id],
     /// YouTube entries of the Plex playlist being shown (its local overlay; empty while
     /// YouTube Music is off).
     pub overlay: &'a [crate::ytm::overlay::Entry],

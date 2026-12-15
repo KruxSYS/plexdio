@@ -17,7 +17,6 @@ use super::{art_jpeg, bytes_resp, json_resp, status, Resp, State};
 use crate::library::audio_by_name;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
 /// The cookie the mock accepts as signed in (any other `SAPISID` is "expired").
 pub const COOKIE: &str = "SID=mock-sid; HSID=mock-hsid; SAPISID=mock-sapisid; __Secure-3PAPISID=mock-sapisid; LOGIN_INFO=mock";
@@ -49,117 +48,10 @@ pub struct YtFaults {
     pub server_error: bool,
     /// The next this many signed-in checks answer signed out (a hiccup), then it works again.
     pub signed_out_once: u32,
-    /// `__Secure-3PSIDTS` rotations sent so far (`Set-Cookie` on signed-in answers and on
-    /// `/RotateCookies`, like Google's session refresh).
-    pub rotations: u32,
-    /// Session model: a `__Secure-3PSIDTS` signs in only this long after it was issued, unless it
-    /// is rotated. `None` keeps the simple model (every signed-in answer rotates, nothing ages).
-    /// With a TTL, only `/RotateCookies` issues new values (`mockts-<generation>`; a cookie without
-    /// one is generation 0), and signed-in answers only renew `SIDCC`.
-    pub psidts_ttl: Option<Duration>,
-    /// How long a superseded `__Secure-3PSIDTS` still works (`None`: as long as the TTL). After
-    /// that, `/RotateCookies` answers 403 for it and calls are signed out: the session was
-    /// rotated by someone else (the user's browser tab).
-    pub psidts_grace: Option<Duration>,
-    /// `/RotateCookies` answers through a redirect: 302 with the new cookie, and the second hop
-    /// only succeeds when it carries that cookie.
-    pub rotate_redirect: bool,
-    /// Issued `__Secure-3PSIDTS` generations (TTL model).
-    pub generations: Vec<Generation>,
-    /// The InnerTube and accounts calls in order: `rotate`, `rotate-hop2`, `browse`, `search`,
-    /// `account`, `player`, `visitor`, with ` signed-in`/` signed-out`/` rejected` where it applies.
+    /// The InnerTube calls in order (`browse`, `search`, `account`, `player`, `visitor`), with
+    /// ` signed-in`/` signed-out` added when the call carried a cookie. Plexdio makes no
+    /// signed-in calls (it has no YouTube account), which tests check here.
     pub calls: Vec<String>,
-}
-
-/// One `__Secure-3PSIDTS` value of the TTL model.
-#[derive(Debug, Clone, Copy)]
-pub struct Generation {
-    pub issued: Instant,
-    /// When a newer value replaced it.
-    pub superseded: Option<Instant>,
-}
-
-/// How a presented `__Secure-3PSIDTS` stands in the TTL model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Psidts {
-    /// Signs in.
-    Fresh,
-    /// Older than the TTL: calls are signed out, but `/RotateCookies` renews it.
-    Stale,
-    /// Replaced by a newer value and past the grace period (or never issued): rejected.
-    Rejected,
-}
-
-/// Google's RotateCookies body: rotate again in `hfcr` seconds.
-pub fn rotate_body(hfcr: u64) -> String {
-    format!(")]}}'\n\n[[\"identity.hfcr\",{hfcr}],[\"di\",5]]")
-}
-
-impl YtFaults {
-    /// The generation of the `__Secure-3PSIDTS` in a cookie (0 when it has none).
-    fn generation_of(cookie: &str) -> Option<usize> {
-        match cookie.split(';').find_map(|kv| kv.trim().strip_prefix("__Secure-3PSIDTS=")) {
-            None => Some(0),
-            Some(v) => v.strip_prefix(ROTATED_PREFIX)?.parse().ok(),
-        }
-    }
-
-    pub fn ensure_first(&mut self) {
-        if self.generations.is_empty() {
-            self.generations.push(Generation { issued: Instant::now(), superseded: None });
-        }
-    }
-
-    /// The state of the `__Secure-3PSIDTS` a cookie carries (TTL model only).
-    pub fn psidts(&mut self, cookie: &str) -> Psidts {
-        let Some(ttl) = self.psidts_ttl else { return Psidts::Fresh };
-        self.ensure_first();
-        let grace = self.psidts_grace.unwrap_or(ttl);
-        let Some(g) = Self::generation_of(cookie).and_then(|n| self.generations.get(n)) else {
-            return Psidts::Rejected;
-        };
-        if g.superseded.is_some_and(|t| t.elapsed() > grace) {
-            Psidts::Rejected
-        } else if g.issued.elapsed() > ttl {
-            Psidts::Stale
-        } else {
-            Psidts::Fresh
-        }
-    }
-
-    /// Issue the next generation; every earlier one is superseded now. Its number.
-    fn issue(&mut self) -> usize {
-        self.ensure_first();
-        let now = Instant::now();
-        for g in &mut self.generations {
-            g.superseded.get_or_insert(now);
-        }
-        self.generations.push(Generation { issued: now, superseded: None });
-        self.rotations += 1;
-        self.generations.len() - 1
-    }
-
-    /// The user's browser rotated the session: the app's copy is superseded.
-    pub fn rotate_elsewhere(&mut self) {
-        self.issue();
-    }
-
-    /// The newest generation's number.
-    pub fn newest(&self) -> usize {
-        self.generations.len().saturating_sub(1)
-    }
-}
-
-/// Prefix of the rotated `__Secure-3PSIDTS` values the mock hands out.
-pub const ROTATED_PREFIX: &str = "mockts-";
-
-/// A `Set-Cookie` that rotates `__Secure-3PSIDTS` and deletes `SIDCC`.
-fn rotate(st: &mut State, mut r: Resp) -> Resp {
-    st.ytm.rotations += 1;
-    let v = format!("__Secure-3PSIDTS={ROTATED_PREFIX}{}; Path=/; Domain=.youtube.com; Secure; HttpOnly; Max-Age=63072000", st.ytm.rotations);
-    r.add_header(tiny_http::Header::from_bytes("Set-Cookie", v).unwrap());
-    r.add_header(tiny_http::Header::from_bytes("Set-Cookie", "SIDCC=; Max-Age=0; Path=/").unwrap());
-    r
 }
 
 pub struct Song {
@@ -349,7 +241,6 @@ pub fn route(
             ))
         }
         ["ytm", "videoplayback", vid] => Some(stream(st, vid, range)),
-        ["RotateCookies", rest @ ..] => Some(rotate_cookies(st, rest, headers)),
         ["youtubei", "v1", ..] if st.ytm.server_error => Some(status(503)),
         ["youtubei", "v1", rest @ ..] => {
             let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -382,12 +273,7 @@ pub fn route(
             Some(match resp {
                 Some(mut v) => {
                     strip_lengths(&mut v, &no_length);
-                    let r = json_resp(200, &with_context(v, signed_in));
-                    match (signed_in, st.ytm.psidts_ttl) {
-                        (false, _) => r,
-                        (true, None) => rotate(st, r),
-                        (true, Some(_)) => renew_sidcc(st, r),
-                    }
+                    json_resp(200, &with_context(v, signed_in))
                 }
                 None => json_resp(
                     400,
@@ -400,7 +286,7 @@ pub fn route(
 }
 
 /// The request carries the accepted cookie and a well-formed SAPISIDHASH.
-fn signed_in(st: &mut State, headers: &HashMap<String, String>) -> bool {
+fn signed_in(st: &State, headers: &HashMap<String, String>) -> bool {
     let cookie = headers.get("cookie").map(String::as_str).unwrap_or("");
     let auth = headers
         .get("authorization")
@@ -418,58 +304,7 @@ fn signed_in(st: &mut State, headers: &HashMap<String, String>) -> bool {
                 && hex.len() == 40
                 && hex.bytes().all(|b| b.is_ascii_hexdigit())
         });
-    has_cookie
-        && auth.starts_with("SAPISIDHASH ")
-        && hash_ok
-        && !st.ytm.expired
-        && st.ytm.psidts(cookie) == Psidts::Fresh
-}
-
-/// Signed-in answers in the TTL model renew `SIDCC` only, like Google's.
-fn renew_sidcc(st: &mut State, mut r: Resp) -> Resp {
-    let n = st.ytm.calls.len();
-    r.add_header(tiny_http::Header::from_bytes("Set-Cookie", format!("SIDCC=mocksidcc{n}; Path=/; Domain=.youtube.com; Secure")).unwrap());
-    r
-}
-
-/// `POST /RotateCookies` (and the second hop of the redirecting variant).
-fn rotate_cookies(st: &mut State, rest: &[&str], headers: &HashMap<String, String>) -> Resp {
-    let cookie = headers.get("cookie").cloned().unwrap_or_default();
-    let has_session = cookie.split(';').any(|kv| kv.trim() == "SAPISID=mock-sapisid");
-    let hop2 = !rest.is_empty();
-    let name = if hop2 { "rotate-hop2" } else { "rotate" };
-    let text = |code: u16, body: String| bytes_resp(code, "application/json; charset=utf-8", body.into_bytes(), vec![]);
-    if !has_session {
-        st.ytm.calls.push(format!("{name} no-session"));
-        return text(401, rotate_body(600));
-    }
-    if st.ytm.psidts_ttl.is_none() {
-        // The simple model: any signed-in cookie rotates.
-        st.ytm.calls.push(name.to_string());
-        return rotate(st, text(200, rotate_body(600)));
-    }
-    if hop2 {
-        // Must carry the value the first hop handed out.
-        let ok = YtFaults::generation_of(&cookie) == Some(st.ytm.newest());
-        st.ytm.calls.push(format!("{name}{}", if ok { "" } else { " rejected" }));
-        return if ok { renew_sidcc(st, text(200, rotate_body(600))) } else { text(401, rotate_body(600)) };
-    }
-    if st.ytm.psidts(&cookie) == Psidts::Rejected {
-        st.ytm.calls.push(format!("{name} rejected"));
-        return text(403, rotate_body(2_147_483_647));
-    }
-    let n = st.ytm.issue();
-    st.ytm.calls.push(name.to_string());
-    let set = format!("__Secure-3PSIDTS={ROTATED_PREFIX}{n}; Path=/; Domain=.youtube.com; Secure; HttpOnly; Max-Age=63072000");
-    let mut r = if st.ytm.rotate_redirect {
-        let mut r = text(302, String::new());
-        r.add_header(tiny_http::Header::from_bytes("Location", "/RotateCookies/done").unwrap());
-        r
-    } else {
-        renew_sidcc(st, text(200, rotate_body(600)))
-    };
-    r.add_header(tiny_http::Header::from_bytes("Set-Cookie", set).unwrap());
-    r
+    has_cookie && auth.starts_with("SAPISIDHASH ") && hash_ok && !st.ytm.expired
 }
 
 /// Drop the length column of the rows of `ids` (they then have no `lengthText` anywhere).

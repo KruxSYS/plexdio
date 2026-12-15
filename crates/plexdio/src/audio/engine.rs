@@ -2277,7 +2277,7 @@ mod tests {
         }
 
         fn with_resolver(cache: &AudioCache, mock: &MockServer) {
-            let client = Arc::new(YtClient::new(Endpoints::single(&mock.url), None));
+            let client = Arc::new(YtClient::new(Endpoints::single(&mock.url)));
             cache.set_resolver(Some(Arc::new(crate::ytm::stream::Resolver(client))));
         }
 

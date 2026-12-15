@@ -51,10 +51,3 @@ pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onBack(_env: JNIEnv
     plexdio::ui::app::platform_back();
 }
 
-/// `YtLoginActivity` captured the YouTube Music cookie. It is a secret: never logged.
-#[no_mangle]
-pub extern "system" fn Java_com_kruxsys_plexdio_NativeBridge_onYtCookie(mut env: JNIEnv, _class: JClass, cookie: jni::objects::JString) {
-    if let Ok(s) = env.get_string(&cookie) {
-        android::set_ytm_cookie(s.into());
-    }
-}

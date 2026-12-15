@@ -1,83 +1,32 @@
 //! The YouTube Music client and stream resolver against mockplex's InnerTube mock, plus one
 //! `#[ignore]`d check against the real service (anonymous; run with `--ignored`).
 
-use mockplex::{ytm as mock, MockConfig, MockServer};
+use mockplex::{MockConfig, MockServer};
 use plexdio::ytm::client::{Endpoints, YtClient};
 use plexdio::ytm::stream::{self, CLIENTS};
-use plexdio::ytm::{Item, Kind, YtError};
+use plexdio::ytm::{Item, YtError};
 
-fn client(server: &MockServer, signed_in: bool) -> YtClient {
-    YtClient::new(
-        Endpoints::single(&server.url),
-        signed_in.then(|| mock::COOKIE.to_string()),
-    )
+fn client(server: &MockServer) -> YtClient {
+    YtClient::new(Endpoints::single(&server.url))
 }
 
 #[test]
-fn signed_in_library_and_account() {
+fn every_call_is_anonymous() {
     let server = MockServer::start(MockConfig::default()).unwrap();
-    let c = client(&server, true);
-    assert_eq!(c.account_name().unwrap(), mock::ACCOUNT_NAME);
-    let albums = c.browse("FEmusic_liked_albums").unwrap();
-    let titles: Vec<_> = albums.cards().map(|c| (c.kind, c.title.as_str())).collect();
-    assert_eq!(
-        titles,
-        vec![
-            (Kind::Album, "Tidal Lights"),
-            (Kind::Album, "Paper Satellites")
-        ]
-    );
-    let artists = c.browse("FEmusic_library_corpus_track_artists").unwrap();
-    assert_eq!(
-        artists.cards().filter(|c| c.kind == Kind::Artist).count(),
-        3
-    );
-    // The "New playlist" tile links nowhere and is dropped.
-    let lists = c.browse("FEmusic_liked_playlists").unwrap();
-    assert_eq!(
-        lists.cards().map(|c| c.title.as_str()).collect::<Vec<_>>(),
-        vec!["Coastal Drive", "Late Night Static"]
-    );
-    // Every signed-in call carried the cookie and the hash (the mock checks both).
-    assert!(
-        server
-            .requests()
-            .iter()
-            .filter(|r| r.path.starts_with("/youtubei/"))
-            .count()
-            >= 4
-    );
-}
-
-#[test]
-fn liked_songs_follow_continuations() {
-    let server = MockServer::start(MockConfig::default()).unwrap();
-    let c = client(&server, true);
-    let first = c.browse("FEmusic_liked_videos").unwrap();
-    assert_eq!(first.songs().count(), mock::PAGE);
-    let token = first.continuation.clone().unwrap();
-    let next = c.continuation(&token).unwrap();
-    assert_eq!(next.songs().count(), mock::LIKED.len() - mock::PAGE);
-    assert!(next.continuation.is_none());
-}
-
-#[test]
-fn expired_cookie_is_reported_not_swallowed() {
-    let server = MockServer::start(MockConfig::default()).unwrap();
-    server.with_ytm(|y| y.expired = true);
-    let c = client(&server, true);
-    assert_eq!(c.account_name(), Err(YtError::SignedOut));
-    assert_eq!(c.browse("FEmusic_liked_videos"), Err(YtError::SignedOut));
-    // Signed out on purpose is fine: home and search still work.
-    let anon = client(&server, false);
-    assert!(anon.browse("FEmusic_home").unwrap().songs().count() > 0);
-    assert_eq!(anon.account_name(), Err(YtError::NeedsSignIn));
+    let c = client(&server);
+    assert!(c.browse("FEmusic_home").unwrap().songs().count() > 0);
+    assert!(c.search("neon", None).unwrap().songs().count() > 0);
+    let s = stream::resolve(&c, "ytMockSong1").unwrap();
+    assert!(!s.url.is_empty());
+    // No call carried a cookie (the mock marks those "signed-in"/"signed-out").
+    let calls = server.with_ytm(|y| y.calls.clone());
+    assert!(!calls.is_empty() && calls.iter().all(|c| !c.contains("signed")), "{calls:?}");
 }
 
 #[test]
 fn pages_parse_from_the_mock() {
     let server = MockServer::start(MockConfig::default()).unwrap();
-    let c = client(&server, false);
+    let c = client(&server);
     let album = c.browse("MPREb_mockTidalLights").unwrap();
     let h = album.header.clone().unwrap();
     assert_eq!(
@@ -108,7 +57,7 @@ fn resolver_uses_the_first_working_client() {
     let mut cfg = MockConfig::default();
     cfg.ytm.dead_clients.insert(CLIENTS[0].name.into());
     let server = MockServer::start(cfg).unwrap();
-    let c = client(&server, true);
+    let c = client(&server);
     let r = stream::resolve(&c, "ytMockSong1").unwrap();
     assert_eq!(r.via, CLIENTS[1].key);
     assert!(r.url.contains("/ytm/videoplayback/ytMockSong1") && r.url.contains("itag=140"));
@@ -124,7 +73,7 @@ fn unplayable_songs_fail_with_a_reason() {
     cfg.ytm.bad_videos.insert("ytMockSong2".into());
     cfg.ytm.no_140.insert("ytMockSong3".into());
     let server = MockServer::start(cfg).unwrap();
-    let c = client(&server, false);
+    let c = client(&server);
     if stream::ytdlp::path().is_some() {
         eprintln!("yt-dlp on PATH: skipping (it would be tried as the fallback)");
         return;
@@ -142,7 +91,7 @@ fn unplayable_songs_fail_with_a_reason() {
 #[test]
 #[ignore = "needs the internet; run with --ignored"]
 fn live_search_and_resolve() {
-    let c = YtClient::new(Endpoints::live(), None);
+    let c = YtClient::new(Endpoints::live());
     let page = c
         .search("daft punk harder better faster stronger", None)
         .unwrap();
@@ -171,7 +120,7 @@ fn live_search_and_resolve() {
 fn live_song_downloads_through_the_cache_quickly() {
     use plexdio::audio::source::{AudioCache, SourceSpec};
     use std::io::Read;
-    let client = std::sync::Arc::new(YtClient::new(Endpoints::live(), None));
+    let client = std::sync::Arc::new(YtClient::new(Endpoints::live()));
     let page = client
         .search(
             "daft punk harder better faster stronger",

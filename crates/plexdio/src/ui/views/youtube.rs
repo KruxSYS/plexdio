@@ -1,18 +1,17 @@
 //! The YouTube Music tab, drawn with the same widgets as the Plex library: shelves of cards on
-//! Home, a track table for songs and search results, card grids for albums, artists and
-//! playlists. Albums, artists and playlists open in the ordinary detail pages (negative ids).
+//! Home and for search results. Albums, artists and playlists open in the ordinary detail pages
+//! (negative ids). There is no account, so there are no library tabs.
 //!
 //! The page data comes from the app ([`YtPages`]): this module only draws it and asks for
 //! things through [`UiAction`]s.
 
 use super::common::{
-    card_grid, card_row, plural, track_list, track_table, CardItem, Route, TableOpts, UiAction,
-    ViewCtx, YtTab,
+    card_row, plural, track_list, CardItem, Route, TableOpts, UiAction, ViewCtx, YtTab,
 };
-use super::library::{hrow, tab_button};
+use super::library::hrow;
 use crate::library_model::{Id, LibraryModel};
 use crate::ui::theme;
-use crate::ytm::catalog::{Entry, PageView, LIKED};
+use crate::ytm::catalog::{Entry, PageView};
 use egui::RichText;
 use std::collections::HashMap;
 
@@ -24,21 +23,13 @@ pub enum PageState {
     Failed(String),
 }
 
-/// Browse ids of the tab's pages.
+/// Browse id of YouTube Music's Home.
 pub const HOME: &str = "FEmusic_home";
-pub const LIKED_SONGS: &str = "FEmusic_liked_videos";
-pub const LIB_ALBUMS: &str = "FEmusic_liked_albums";
-pub const LIB_ARTISTS: &str = "FEmusic_library_corpus_track_artists";
-pub const LIB_PLAYLISTS: &str = "FEmusic_liked_playlists";
 
 /// The page key of a tab.
 pub fn tab_key(tab: YtTab) -> &'static str {
     match tab {
         YtTab::Home => HOME,
-        YtTab::Songs => LIKED_SONGS,
-        YtTab::Albums => LIB_ALBUMS,
-        YtTab::Artists => LIB_ARTISTS,
-        YtTab::Playlists => LIB_PLAYLISTS,
     }
 }
 
@@ -50,42 +41,17 @@ pub fn search_key(query: &str) -> String {
 /// What the tab needs from the app for one frame.
 pub struct YtPages<'a> {
     pub pages: &'a HashMap<String, PageState>,
-    /// Signed in (or the sign-in is being checked): the library tabs can load.
-    pub signed_in: bool,
     /// The search box text.
     pub search: &'a mut String,
-    /// The search being shown (instead of the sub-tab), if any.
+    /// The search being shown (instead of Home), if any.
     pub query: Option<&'a str>,
 }
 
 pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages) {
-    let touch = ctx.is_touch();
-    hrow(ui, |ui| {
-        if !touch {
-            ui.heading("YouTube Music");
-            ui.add_space(16.0);
-        }
-        for (t, label) in [
-            (YtTab::Home, "Home"),
-            (YtTab::Songs, "Songs"),
-            (YtTab::Albums, "Albums"),
-            (YtTab::Artists, "Artists"),
-            (YtTab::Playlists, "Playlists"),
-        ] {
-            // A tab click also leaves a search.
-            if tab_button(
-                ui,
-                if p.query.is_some() { None } else { Some(tab) },
-                Some(t),
-                label,
-            ) && (t != tab || p.query.is_some())
-            {
-                ctx.actions.push(UiAction::YtSearch(String::new()));
-                ctx.actions.push(UiAction::Navigate(Route::YouTube(t)));
-            }
-        }
-    });
-    ui.add_space(6.0);
+    if !ctx.is_touch() {
+        ui.heading("YouTube Music");
+        ui.add_space(6.0);
+    }
     hrow(ui, |ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(p.search)
@@ -121,93 +87,10 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
         }
         return;
     }
-    let lib = ctx.lib;
-    if tab != YtTab::Home && !p.signed_in {
-        sign_in_prompt(ui, ctx, tab);
-        return;
-    }
-    let key = tab_key(tab);
-    let Some(view) = ready(ui, ctx, p.pages, key) else {
+    let Some(view) = ready(ui, ctx, p.pages, tab_key(tab)) else {
         return;
     };
-    match tab {
-        YtTab::Home => shelves(ui, ctx, view, "ytm-home", false),
-        YtTab::Songs => {
-            // All liked songs, including the pages fetched after the first.
-            let ids: Vec<Id> = lib
-                .playlist(crate::ytm::catalog::raw_id(LIKED))
-                .map(|pl| pl.items.clone())
-                .unwrap_or_else(|| view.songs());
-            ui.label(
-                RichText::new(plural(ids.len(), "liked song", "liked songs"))
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-            if ids.is_empty() {
-                ui.label(
-                    RichText::new("Songs you like on YouTube Music show up here.")
-                        .color(theme::TEXT_DIM),
-                );
-                return;
-            }
-            track_table(
-                ui,
-                ctx,
-                &ids,
-                TableOpts {
-                    album: true,
-                    artist: true,
-                    track_numbers: false,
-                    art: true,
-                    playlist: None,
-                },
-                "ytm-songs",
-            );
-        }
-        YtTab::Albums | YtTab::Artists | YtTab::Playlists => {
-            let entries: Vec<Entry> = view
-                .sections
-                .iter()
-                .flat_map(|s| s.entries.iter().copied())
-                .filter(|e| {
-                    matches!(
-                        (tab, e),
-                        (YtTab::Albums, Entry::Album(_))
-                            | (YtTab::Artists, Entry::Artist(_))
-                            | (YtTab::Playlists, Entry::Playlist(_))
-                    )
-                })
-                .collect();
-            let noun = match tab {
-                YtTab::Albums => ("album", "albums"),
-                YtTab::Artists => ("artist", "artists"),
-                _ => ("playlist", "playlists"),
-            };
-            ui.label(
-                RichText::new(plural(entries.len(), noun.0, noun.1))
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-            let cards: Vec<Card> = entries.iter().filter_map(|e| Card::of(lib, *e)).collect();
-            let mut open = None;
-            card_grid(
-                ui,
-                ctx.art,
-                cards.len(),
-                tab == YtTab::Artists,
-                &format!("ytm-grid-{tab:?}"),
-                |i| cards[i].item(),
-                |i, r| {
-                    if r.clicked() {
-                        open = Some(cards[i].entry);
-                    }
-                },
-            );
-            if let Some(e) = open {
-                open_entry(ctx, e, &[]);
-            }
-        }
-    }
+    shelves(ui, ctx, view, "ytm-home", false);
 }
 
 /// The page when it is ready; otherwise draws its loading or error state.
@@ -245,34 +128,6 @@ pub fn failed(ui: &mut egui::Ui, ctx: &mut ViewCtx, key: &str, error: &str) {
         );
         if theme::link(ui, "Try again").clicked() {
             ctx.actions.push(UiAction::YtRetry(key.to_string()));
-        }
-    });
-}
-
-fn sign_in_prompt(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab) {
-    let what = match tab {
-        YtTab::Songs => "your liked songs",
-        YtTab::Albums => "the albums in your library",
-        YtTab::Artists => "the artists in your library",
-        _ => "your playlists",
-    };
-    ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new("Sign in to YouTube Music")
-                .size(18.0)
-                .strong(),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!(
-                "Sign in to see {what}. Home and search work without an account."
-            ))
-            .color(theme::TEXT_DIM),
-        );
-        ui.add_space(10.0);
-        if theme::primary_button(ui, "Sign in").clicked() {
-            ctx.actions.push(UiAction::YtSignIn);
         }
     });
 }

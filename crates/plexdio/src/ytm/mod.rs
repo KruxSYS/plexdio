@@ -1,9 +1,8 @@
 //! YouTube Music, opt-in (Settings → YouTube Music, off by default).
 //!
-//! A small native InnerTube client: no web view, no JavaScript engine, no new dependencies.
-//! - [`client`]: the JSON API calls (`browse`, `search`, `player`, `account_menu`) with the signed-in
-//!   cookie and its `SAPISIDHASH`;
-//! - [`auth`]: turning what the user pastes from their browser into a cookie, and the hash;
+//! A small native InnerTube client: no web view, no JavaScript engine, no new dependencies, and no
+//! account: every call is anonymous (Home, search, album/artist/playlist pages and streams).
+//! - [`client`]: the JSON API calls (`browse`, `search`, `player`);
 //! - [`parse`]: tolerant walkers that turn InnerTube pages into [`Page`]s (shelves of songs and
 //!   cards), robust to YouTube moving renderers around;
 //! - [`stream`]: resolving a song to a plain AAC (itag 140) URL through a table of clients that need
@@ -14,7 +13,6 @@
 //!
 //! Nothing here runs, and no request is made, unless the user turned the feature on.
 
-pub mod auth;
 pub mod catalog;
 pub mod client;
 pub mod matcher;
@@ -135,12 +133,6 @@ impl Page {
 /// Why a YouTube Music call failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum YtError {
-    /// A signed-in call came back signed out: the cookie expired or was revoked.
-    #[error("YouTube sign-in expired")]
-    SignedOut,
-    /// The call needs a signed-in account and there is none.
-    #[error("sign in to YouTube Music first")]
-    NeedsSignIn,
     #[error("can't reach YouTube: {0}")]
     Network(String),
     #[error("YouTube answered HTTP {0}")]

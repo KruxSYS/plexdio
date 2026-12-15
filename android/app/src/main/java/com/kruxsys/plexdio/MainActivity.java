@@ -15,6 +15,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
+import android.webkit.CookieManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -161,30 +162,15 @@ public class MainActivity extends NativeActivity {
 
     // ---- Called from Rust (platform/android/jni_call.rs) ----
 
-    /** Opens the YouTube Music sign-in (YtLoginActivity). */
-    public boolean startYtLogin() {
-        try {
-            startActivity(new Intent(this, YtLoginActivity.class));
-            return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
-            Log.w(TAG, "cannot open the YouTube sign-in", e);
-            return false;
-        }
-    }
-
-    /** Signed out of YouTube Music in the app: forget the WebView's session too. */
+    /** Forget the Google session that 0.4.x's YouTube Music sign-in left in the WebView cookies. */
     public void clearYtLogin() {
-        YtLoginActivity.clearCookies();
-    }
-
-    /** The sign-in WebView's current music.youtube.com cookie, read silently (no UI), or null. */
-    public String readYtCookie() {
-        return YtLoginActivity.currentCookie();
-    }
-
-    /** Write the app's rotated cookie back into the WebView's session so both stay current. */
-    public void syncYtCookie(String cookie) {
-        YtLoginActivity.syncCookies(cookie);
+        try {
+            CookieManager.getInstance().removeAllCookies(null);
+            CookieManager.getInstance().flush();
+        } catch (RuntimeException e) {
+            // No WebView provider (being updated): nothing stored to clear right now.
+            Log.w(TAG, "cannot clear the WebView cookies", e);
+        }
     }
 
     /** Opens a link in the browser. */

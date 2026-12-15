@@ -125,8 +125,6 @@ pub enum Msg {
     UpdateApplied(Result<updates::Applied, String>),
     /// A result from the YouTube Music worker.
     Ytm(crate::ytm::service::Response),
-    /// A pasted YouTube cookie was checked (attempt, cookie, account name).
-    YtmSignedIn(u64, String, Result<String, crate::ytm::YtError>),
 }
 
 /// Lyrics panel content for one track.
@@ -1448,7 +1446,6 @@ impl PlexdioApp {
             Msg::UpdateChecked(manual, r) => self.on_update_checked(manual, r),
             Msg::UpdateApplied(r) => self.on_update_applied(r),
             Msg::Ytm(r) => self.ytm_handle(r),
-            Msg::YtmSignedIn(attempt, cookie, res) => self.ytm_signed_in(attempt, cookie, res),
             Msg::Download(gen, ev) => {
                 if gen == self.library_gen {
                     self.download_event(ev);
@@ -1727,7 +1724,6 @@ impl PlexdioApp {
                 self.reconcile_downloads();
             }
             UiAction::YtSearch(q) => self.ytm_search(q),
-            UiAction::YtSignIn => self.ytm_open_sign_in(false),
             UiAction::YtRetry(key) => self.ytm_request(&key, true),
             UiAction::RenamePlaylist(pl) => {
                 if let Some(p) = self.can_edit_playlist(pl) {
@@ -2947,7 +2943,6 @@ impl PlexdioApp {
 
     /// The open dialog, if any, drawn as a modal over the window.
     fn dialogs(&mut self, ctx: &egui::Context) {
-        self.ytm_sign_in_dialog(ctx);
         let Some(mut dialog) = self.dialog.take() else { return };
         enum Out {
             Keep,
@@ -3735,10 +3730,9 @@ impl PlexdioApp {
             ui.horizontal_top(|ui| {
                 // The message wraps in the width left of the actions, so a long error stays
                 // readable and the close button stays on screen.
-                let ytm_expired = ytm::is_expired_banner(&text);
                 // Room for the close button (a full touch target in the touch layout) and a link.
                 let close = if self.is_touch() { super::layout::MIN_TARGET + 8.0 } else { 32.0 };
-                let actions = if self.offline || ytm_expired { close + 88.0 } else { close };
+                let actions = if self.offline { close + 88.0 } else { close };
                 let width = (ui.available_width() - actions).max(120.0);
                 ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_max_width(width);
@@ -3746,9 +3740,6 @@ impl PlexdioApp {
                 });
                 if self.offline && theme::link(ui, "Reconnect").clicked() {
                     self.reconnect();
-                }
-                if ytm_expired && theme::link(ui, "Sign in again").clicked() {
-                    self.ytm_open_sign_in(false);
                 }
                 if icons::button(ui, Icon::Close, 16.0, false).clicked() {
                     self.banner = None;
@@ -3802,7 +3793,6 @@ impl PlexdioApp {
         let mut prefs_changed = false;
         let route = self.route.clone();
         let greeting = greeting();
-        let yt_playlists = if route == Route::Playlists { self.ytm_library_playlists() } else { Vec::new() };
         let overlay_totals = if route == Route::Playlists { self.overlay_totals() } else { Default::default() };
         let overlay_entries = match route {
             Route::Playlist(pl) => self.overlay_entries(pl),
@@ -3852,7 +3842,6 @@ impl PlexdioApp {
                 offline: &self.offline_dl,
                 cached: &self.audio_cached,
                 touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
-                yt_playlists: &yt_playlists,
                 overlay: &overlay_entries,
                 overlay_totals: &overlay_totals,
             };
@@ -3900,7 +3889,6 @@ impl PlexdioApp {
                     Route::YouTube(tab) => {
                         let pages = super::views::youtube::YtPages {
                             pages: &self.ytm.pages,
-                            signed_in: self.ytm.signed_in(),
                             search: &mut self.ytm.search,
                             query: self.ytm.query.as_deref(),
                         };
@@ -4893,7 +4881,6 @@ impl UiApp for PlexdioApp {
         }
         self.poll_radio();
         self.poll_similar();
-        self.ytm_poll();
         if self.similar_job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }

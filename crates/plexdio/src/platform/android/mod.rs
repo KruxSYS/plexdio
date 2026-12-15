@@ -6,7 +6,7 @@
 mod jni_call;
 pub mod media;
 
-pub use jni_call::{clear_ytm_login, read_ytm_cookie, sync_ytm_cookie, launch_extra, launch_flag, move_task_to_back, open_url, set_activity, start_ytm_login};
+pub use jni_call::{clear_ytm_login, launch_extra, launch_flag, move_task_to_back, open_url, set_activity};
 pub use winit::platform::android::activity::AndroidApp;
 
 use crate::config::Config;
@@ -78,21 +78,6 @@ static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 /// The activity is being destroyed (any thread). Its onDestroy waits for `android_main` to
 /// return, so the runner leaves the event loop on the next wake.
-/// The cookie from `YtLoginActivity`, until the UI picks it up.
-static YTM_COOKIE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// From `NativeBridge.onYtCookie` (the Java UI thread).
-pub fn set_ytm_cookie(cookie: String) {
-    if let Ok(mut c) = YTM_COOKIE.lock() {
-        *c = Some(cookie);
-    }
-    runner::wake();
-}
-
-pub fn take_ytm_cookie() -> Option<String> {
-    YTM_COOKIE.lock().ok()?.take()
-}
-
 pub fn request_quit() {
     QUIT.store(true, Ordering::SeqCst);
     runner::wake();

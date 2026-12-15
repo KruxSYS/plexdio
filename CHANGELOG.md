@@ -10,6 +10,15 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+### Removed
+
+- **The YouTube Music sign-in.** It kept expiring, so YouTube Music now works without an account:
+  Home, search, album, artist and playlist pages and playback, all anonymous. The library pages
+  that needed an account (liked songs, saved albums and artists, your playlists) are gone with it,
+  as are the paste dialog, Android's in-app Google sign-in and the expired-sign-in banner. A cookie
+  saved by 0.4.x is deleted at start-up, and on Android the sign-in page's Google session is
+  cleared.
+
 ## [0.4.2] - 2026-12-15
 
 A YouTube Music sign-in that stays signed in. For Windows, Linux and Android.

@@ -160,13 +160,7 @@ fn start(tag: &str, mock: &MockServer) -> Harness {
         true,
         mock,
     );
-    let store = Arc::new(MemoryStore::default());
-    store.set(mockplex::ytm::COOKIE).unwrap();
-    h.app.ytm.store = store;
     h.app.set_ytm_enabled(true);
-    h.until("the sign-in check", 15, |a| {
-        matches!(a.ytm.status, plexdio::ui::app::ytm::YtStatus::SignedIn(_))
-    });
     h.load_youtube();
     h
 }
@@ -410,23 +404,19 @@ fn the_merged_page_plays_in_the_order_shown() {
 }
 
 #[test]
-fn off_hides_the_overlay_and_youtube_playlists_and_keeps_the_file() {
+fn off_hides_the_overlay_and_keeps_the_file() {
     let _g = serial();
     let mock = mock();
     let mut h = start("off", &mock);
     h.app
         .act(UiAction::AddToPlaylist(PL, vec![raw_id("ytMockSong4")]));
     h.app.navigate(Route::Playlists);
-    h.until("the YouTube playlists and Liked songs", 15, |a| {
-        let l = a.ytm_library_playlists();
-        l.contains(&raw_id("VLPLmockCoastalDrive")) && l.contains(&raw_id("VLLM"))
-    });
+    h.run_for(0.3);
     let file = std::fs::read(overlay_file()).unwrap();
 
     h.app.set_ytm_enabled(false);
     let before = youtube_requests(&mock);
     assert!(h.app.overlay_entries(PL).is_empty());
-    assert!(h.app.ytm_library_playlists().is_empty());
     h.run_for(0.5);
     h.app.navigate(Route::Playlist(PL));
     h.run_for(0.5);

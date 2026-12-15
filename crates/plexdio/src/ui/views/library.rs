@@ -761,8 +761,7 @@ pub fn playlists_view(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
     });
     ui.add_space(8.0);
     let lib = ctx.lib;
-    // Plex playlists, then the YouTube Music ones (badged).
-    let all: Vec<&crate::library_model::Playlist> = lib.playlists.iter().chain(ctx.yt_playlists.iter().filter_map(|id| lib.playlist(*id))).collect();
+    let all: Vec<&crate::library_model::Playlist> = lib.playlists.iter().collect();
     if all.is_empty() {
         ui.label(RichText::new("No playlists in this library yet.").color(theme::TEXT_DIM));
         return;

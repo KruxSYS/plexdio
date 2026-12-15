@@ -1,9 +1,9 @@
 //! The YouTube Music tab in the headless app, against mockplex (Plex mock and InnerTube mock on
-//! one port): hidden and silent while off, each sub-tab filled from the mock, signed-out
-//! prompts, a YouTube album that opens and plays, and a queue mixing a Plex album with a
-//! YouTube song that plays in order.
+//! one port): hidden and silent while off, Home and search filled from the mock without an
+//! account, a YouTube album that opens and plays, and a queue mixing a Plex album with a YouTube
+//! song that plays in order.
 
-use mockplex::{ytm as mock_ytm, MockConfig, MockServer};
+use mockplex::{MockConfig, MockServer};
 use plexdio::audio::engine::PlayState;
 use plexdio::config::Config;
 use plexdio::secure_store::{MemoryStore, SecretStore};
@@ -132,19 +132,9 @@ fn youtube_requests(mock: &MockServer) -> usize {
         .count()
 }
 
-/// YouTube Music on, signed in (or not) with the mock's cookie.
-fn turn_on(h: &mut Harness, signed_in: bool) {
-    let store = Arc::new(MemoryStore::default());
-    if signed_in {
-        store.set(mock_ytm::COOKIE).unwrap();
-    }
-    h.app.ytm.store = store;
+/// YouTube Music on (there is no account to sign in to).
+fn turn_on(h: &mut Harness) {
     h.app.set_ytm_enabled(true);
-    if signed_in {
-        h.until("the sign-in check", 15, |a| {
-            matches!(a.ytm.status, plexdio::ui::app::ytm::YtStatus::SignedIn(_))
-        });
-    }
 }
 
 #[test]
@@ -178,7 +168,7 @@ fn the_tab_is_hidden_and_silent_while_off() {
     );
 
     // Turning it off while on the tab (or one of its pages) goes back to Home.
-    turn_on(&mut h, false);
+    turn_on(&mut h);
     assert!(
         has_tab(&h.app, false) && has_tab(&h.app, true),
         "the entry shows once it is on"
@@ -222,11 +212,11 @@ fn the_tab_is_hidden_and_silent_while_off() {
 }
 
 #[test]
-fn every_sub_tab_fills_from_the_mock() {
+fn home_search_and_pages_fill_from_the_mock_without_an_account() {
     let _g = serial();
     let mock = mock();
     let mut h = open(Config::default(), "tabs", &mock);
-    turn_on(&mut h, true);
+    turn_on(&mut h);
 
     h.app.navigate(Route::YouTube(YtTab::Home));
     let home = h.page(yview::HOME);
@@ -235,26 +225,6 @@ fn every_sub_tab_fills_from_the_mock() {
         titles,
         ["Quick picks", "Albums for you", "Featured playlists"]
     );
-
-    h.app.navigate(Route::YouTube(YtTab::Songs));
-    h.page(yview::LIKED_SONGS);
-    // All liked songs, the continuation included.
-    h.until("every liked song", 10, |a| {
-        a.library
-            .as_ref()
-            .unwrap()
-            .playlist(raw_id("VLLM"))
-            .is_some_and(|p| p.items.len() == mock_ytm::LIKED.len())
-    });
-
-    let count = |h: &mut Harness, tab: YtTab| {
-        h.app.navigate(Route::YouTube(tab));
-        let v = h.page(yview::tab_key(tab));
-        v.sections.iter().map(|s| s.entries.len()).sum::<usize>()
-    };
-    assert_eq!(count(&mut h, YtTab::Albums), mock_ytm::ALBUMS.len());
-    assert_eq!(count(&mut h, YtTab::Artists), mock_ytm::ARTISTS.len());
-    assert_eq!(count(&mut h, YtTab::Playlists), mock_ytm::PLAYLISTS.len());
 
     // Search shows its results in the tab.
     h.app.act(UiAction::YtSearch("static".into()));
@@ -280,35 +250,6 @@ fn every_sub_tab_fills_from_the_mock() {
 }
 
 #[test]
-fn signed_out_library_tabs_ask_to_sign_in() {
-    let _g = serial();
-    let mock = mock();
-    let mut h = open(Config::default(), "signedout", &mock);
-    turn_on(&mut h, false);
-    h.app.navigate(Route::YouTube(YtTab::Home));
-    h.page(yview::HOME);
-    for tab in [
-        YtTab::Songs,
-        YtTab::Albums,
-        YtTab::Artists,
-        YtTab::Playlists,
-    ] {
-        h.app.navigate(Route::YouTube(tab));
-        h.run_for(0.3);
-        assert!(
-            !h.app.ytm.pages.contains_key(yview::tab_key(tab)),
-            "{tab:?} was fetched while signed out"
-        );
-    }
-    // The prompt's button opens the M4 sign-in.
-    h.app.act(UiAction::YtSignIn);
-    assert!(h.app.ytm.sign_in.is_some());
-    // Search works without an account.
-    h.app.act(UiAction::YtSearch("harbour".into()));
-    assert!(h.page(&yview::search_key("harbour")).songs().len() >= 4);
-}
-
-#[test]
 fn a_youtube_album_opens_and_plays() {
     let _g = serial();
     let mock = mock();
@@ -320,7 +261,7 @@ fn a_youtube_album_opens_and_plays() {
         "album",
         &mock,
     );
-    turn_on(&mut h, false);
+    turn_on(&mut h);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
     let album = raw_id("MPREb_mockTidalLights");
@@ -367,7 +308,7 @@ fn a_plex_album_and_a_youtube_song_play_in_order() {
         "mixed",
         &mock,
     );
-    turn_on(&mut h, false);
+    turn_on(&mut h);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
     let lib = h.app.library.as_ref().unwrap();
@@ -426,7 +367,7 @@ fn youtube_rows_offer_only_the_queue_actions() {
     let _g = serial();
     let mock = mock();
     let mut h = open(Config::default(), "menu", &mock);
-    turn_on(&mut h, false);
+    turn_on(&mut h);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
     let lib = h.app.library.as_ref().unwrap();
@@ -466,7 +407,7 @@ fn clearing_the_cache_wipes_youtube_pages_covers_and_catalog() {
     let _g = serial();
     let mock = mock();
     let mut h = open(Config::default(), "clear", &mock);
-    turn_on(&mut h, false);
+    turn_on(&mut h);
     h.app.navigate(Route::YouTube(YtTab::Home));
     h.page(yview::HOME);
     let thumbs = h.app.library.as_ref().unwrap().ext.thumbs();

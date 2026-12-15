@@ -1,15 +1,13 @@
-//! YouTube Music setting and sign-in in the headless app, against mockplex (which serves both
-//! the Plex mock and the InnerTube mock on one port):
+//! The YouTube Music setting in the headless app, against mockplex (which serves both the Plex
+//! mock and the InnerTube mock on one port):
 //! - off (the default): not one request to YouTube, no worker;
-//! - on/off at runtime without a restart;
-//! - a stored sign-in shows the account; an expired one shows the banner and "Expired";
-//! - the paste sign-in stores the cookie in the secure store; sign-out deletes it;
-//! - neither the cookie nor its SAPISIDHASH ever reaches the log.
+//! - on/off at runtime without a restart; Home loads without an account;
+//! - no request ever carries a cookie (there is no YouTube account any more);
+//! - a cookie saved by 0.4.x is removed at start-up, and never reaches the log.
 
 use mockplex::{ytm as mock_ytm, MockConfig, MockServer};
 use plexdio::config::Config;
 use plexdio::secure_store::{MemoryStore, SecretStore};
-use plexdio::ui::app::ytm::{YtStatus, EXPIRED_TEXT};
 use plexdio::ui::app::{LaunchOptions, PlexdioApp, Screen};
 use plexdio::ui::layout::LayoutMode;
 use plexdio::ui::runner::UiApp;
@@ -90,8 +88,7 @@ impl Harness {
         while !done(&self.app) {
             assert!(
                 Instant::now() < end,
-                "timed out waiting for {what} (status {:?})",
-                self.app.ytm.status
+                "timed out waiting for {what}"
             );
             self.frame();
             std::thread::sleep(Duration::from_millis(20));
@@ -109,11 +106,17 @@ impl Harness {
 
 /// Signed in to the mock Plex with its Music library open; YouTube pointed at the same mock.
 fn open(config: Config, tag: &str, mock: &MockServer) -> Harness {
+    open_with(config, tag, mock, || {})
+}
+
+/// [`open`], running `before` once PLEXDIO_HOME points at the fresh folder, before the app starts.
+fn open_with(config: Config, tag: &str, mock: &MockServer, before: impl FnOnce()) -> Harness {
     // Test scaffolding: a per-process folder for this test's PLEXDIO_HOME, deleted first.
     // nosemgrep: rust.lang.security.temp-dir.temp-dir
     let home = std::env::temp_dir().join(format!("plexdio-ytm-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("PLEXDIO_HOME", &home);
+    before();
     let opts = LaunchOptions {
         plex_tv_url: Some(mock.url.clone()),
         no_browser: true,
@@ -177,7 +180,6 @@ fn off_by_default_means_no_youtube_at_all() {
     h.run_for(0.5);
     assert!(h.app.ytm.service.is_none(), "no worker while off");
     assert!(h.app.ytm.pages.is_empty(), "no YouTube Music section on Home while off");
-    assert_eq!(h.app.ytm.status, YtStatus::Off);
     assert_eq!(
         youtube_requests(&mock),
         0,
@@ -187,18 +189,16 @@ fn off_by_default_means_no_youtube_at_all() {
 }
 
 #[test]
-fn turning_it_on_shows_the_account_and_off_stops_everything() {
+fn turning_it_on_loads_home_without_an_account_and_off_stops_everything() {
     let _g = serial();
     let mock = mock();
     let mut h = open(Config::default(), "toggle", &mock);
-    let store = Arc::new(MemoryStore::default());
-    store.set(mock_ytm::COOKIE).unwrap();
-    h.app.ytm.store = store;
     h.app.navigate(Route::Settings);
     h.app.set_ytm_enabled(true);
     assert!(h.app.config.ytm_enabled);
-    h.until("the account name", 15, |a| {
-        a.ytm.status == YtStatus::SignedIn(mock_ytm::ACCOUNT_NAME.into())
+    h.app.navigate(Route::YouTube(plexdio::ui::views::common::YtTab::Home));
+    h.until("YouTube Music's Home", 15, |a| {
+        matches!(a.ytm.pages.get(plexdio::ui::views::youtube::HOME), Some(plexdio::ui::views::youtube::PageState::Ready(v)) if !v.sections.is_empty())
     });
     assert!(youtube_requests(&mock) > 0);
     // The setting was saved.
@@ -206,7 +206,6 @@ fn turning_it_on_shows_the_account_and_off_stops_everything() {
 
     h.app.set_ytm_enabled(false);
     assert!(h.app.ytm.service.is_none());
-    assert_eq!(h.app.ytm.status, YtStatus::Off);
     let before = youtube_requests(&mock);
     h.run_for(1.0);
     assert_eq!(
@@ -219,125 +218,43 @@ fn turning_it_on_shows_the_account_and_off_stops_everything() {
 }
 
 #[test]
-fn an_expired_sign_in_shows_the_banner_and_status() {
+fn no_request_carries_a_cookie() {
     let _g = serial();
-    let mut cfg = MockConfig {
-        verbose: false,
-        ..MockConfig::default()
-    };
-    cfg.ytm.expired = true;
-    let mock = MockServer::start(cfg).unwrap();
-    let mut h = open(Config::default(), "expired", &mock);
-    let store = Arc::new(MemoryStore::default());
-    store.set(mock_ytm::COOKIE).unwrap();
-    h.app.ytm.store = store;
+    let mock = mock();
+    let mut h = open(Config::default(), "anon", &mock);
     h.app.set_ytm_enabled(true);
-    h.until("the expired status", 15, |a| {
-        a.ytm.status == YtStatus::Expired
+    h.app.navigate(Route::YouTube(plexdio::ui::views::common::YtTab::Home));
+    h.until("YouTube Music's Home", 15, |a| {
+        matches!(a.ytm.pages.get(plexdio::ui::views::youtube::HOME), Some(plexdio::ui::views::youtube::PageState::Ready(_)))
     });
-    assert_eq!(
-        h.app.banner.as_ref().map(|(t, e)| (t.as_str(), *e)),
-        Some((EXPIRED_TEXT, true))
-    );
-    // "Sign in again" opens the paste dialog; a fresh cookie fixes it.
-    h.app.ytm_open_sign_in(true);
-    assert!(h.app.ytm.sign_in.is_some());
-    mock.with_ytm(|y| y.expired = false);
-    h.app.ytm_submit_cookie(mock_ytm::COOKIE);
-    h.until("signed in again", 15, |a| {
-        matches!(a.ytm.status, YtStatus::SignedIn(_))
+    h.app.act(plexdio::ui::views::common::UiAction::YtSearch("neon".into()));
+    h.until("the search", 15, |a| {
+        matches!(a.ytm.pages.get("search:neon"), Some(plexdio::ui::views::youtube::PageState::Ready(_)))
     });
-    assert!(h.app.banner.is_none(), "the expired banner went away");
-    assert!(h.app.ytm.sign_in.is_none(), "the dialog closed");
+    let calls = mock.with_ytm(|y| y.calls.clone());
+    assert!(calls.iter().any(|c| c == "search"), "{calls:?}");
+    assert!(calls.iter().all(|c| !c.contains("signed")), "a call carried a cookie: {calls:?}");
     assert_no_secrets();
 }
 
 #[test]
-fn paste_sign_in_stores_the_cookie_and_sign_out_deletes_it() {
+fn a_sign_in_saved_by_an_earlier_version_is_removed() {
     let _g = serial();
     let mock = mock();
-    let mut h = open(Config::default(), "paste", &mock);
-    // The real store of this platform (a 0600 file under PLEXDIO_HOME here).
-    h.app.ytm.store = Arc::from(plexdio::secure_store::default_store(
-        plexdio::ui::app::ytm::STORE_NAME,
-    ));
-    let _ = h.app.ytm.store.delete();
-    h.app.set_ytm_enabled(true);
-    assert_eq!(h.app.ytm.status, YtStatus::SignedOut);
-    h.app.ytm_open_sign_in(true);
-    h.frame();
-
-    // Not a signed-in cookie: refused before asking YouTube.
-    h.app.ytm_submit_cookie("VISITOR_INFO1_LIVE=abc; YSC=def");
-    assert!(h
-        .app
-        .ytm
-        .sign_in
-        .as_ref()
-        .unwrap()
-        .error
-        .as_deref()
-        .unwrap()
-        .contains("SAPISID"));
-    // A stale cookie: YouTube answers signed out, the dialog says so.
-    mock.with_ytm(|y| y.expired = true);
-    h.app.ytm_submit_cookie(mock_ytm::COOKIE);
-    h.until("the refusal", 15, |a| {
-        a.ytm
-            .sign_in
-            .as_ref()
-            .is_some_and(|d| !d.busy && d.error.is_some())
+    let file = || plexdio::paths::config_dir().join(format!("{}.secret", plexdio::ui::app::ytm::STORE_NAME));
+    let mut h = open_with(Config::default(), "old", &mock, || {
+        // What 0.4.x left: the cookie in this platform's secure store (a 0600 file here).
+        plexdio::secure_store::default_store(plexdio::ui::app::ytm::STORE_NAME)
+            .set(mock_ytm::COOKIE)
+            .unwrap();
+        assert!(file().exists());
     });
-    assert!(
-        h.app.ytm.store.get().is_none(),
-        "a refused cookie is not stored"
-    );
-    mock.with_ytm(|y| y.expired = false);
-
-    // "Copy as cURL" from the browser.
-    let curl = format!("curl 'https://music.youtube.com/youtubei/v1/browse?prettyPrint=false' -X POST -H 'Cookie: {}' --data-raw '{{}}'", mock_ytm::COOKIE);
-    h.app.ytm_submit_cookie(&curl);
-    h.until("signed in", 15, |a| {
-        a.ytm.status == YtStatus::SignedIn(mock_ytm::ACCOUNT_NAME.into())
-    });
-    // The pasted cookie is stored; the worker refreshes a new sign-in at once and saves the
-    // rotated copy over it (0.4.2), so it may already carry a renewed __Secure-3PSIDTS. Every pasted
-    // cookie must still be there. Compared without printing values (cookie values stay out of logs).
-    let stored = h.app.ytm.store.get().unwrap_or_default();
-    let pasted_kept = mock_ytm::COOKIE.split("; ").all(|kv| stored.split("; ").any(|s| s == kv));
-    assert!(pasted_kept, "the stored cookie lost part of the pasted one");
-    let file =
-        plexdio::paths::config_dir().join(format!("{}.secret", plexdio::ui::app::ytm::STORE_NAME));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600,
-            "only the user can read it"
-        );
-    }
-    // Library calls now carry the sign-in.
-    let lib = h
-        .app
-        .ytm
-        .service
-        .as_ref()
-        .unwrap()
-        .client
-        .browse("FEmusic_liked_videos")
-        .unwrap();
-    assert!(lib.songs().count() > 0);
-
-    h.app.ytm_sign_out();
-    assert_eq!(h.app.ytm.status, YtStatus::SignedOut);
-    assert!(h.app.ytm.store.get().is_none());
-    assert!(!file.exists(), "sign-out deletes the stored cookie");
-    // The next app start sees no sign-in either.
-    h.app.set_ytm_enabled(false);
-    h.app.set_ytm_enabled(true);
-    assert_eq!(h.app.ytm.status, YtStatus::SignedOut);
-    h.run_for(0.5);
+    assert!(!file().exists(), "the old cookie is still stored");
+    assert!(plexdio::secure_store::default_store(plexdio::ui::app::ytm::STORE_NAME).get().is_none());
+    assert!(LOGGED.lock().unwrap().iter().any(|l| l.contains("removed the YouTube Music sign-in saved by an earlier version")));
+    // Nothing to do on the next start.
+    assert!(!plexdio::ui::app::ytm::forget_old_sign_in());
+    h.run_for(0.2);
     assert_no_secrets();
 }
 
@@ -364,10 +281,7 @@ fn stream_quality_persists_and_picks_the_itag() {
     h.run_for(0.3);
     h.app.set_ytm_enabled(true);
     assert_eq!(Config::load().ytm_quality, YtQuality::Low);
-    let client = plexdio::ytm::client::YtClient::new(
-        plexdio::ytm::client::Endpoints::single(&mock.url),
-        None,
-    );
+    let client = plexdio::ytm::client::YtClient::new(plexdio::ytm::client::Endpoints::single(&mock.url));
     let r = stream::resolve(&client, "ytMockSong1").unwrap();
     assert!(r.url.contains("itag=139"), "{}", r.url);
     assert!(LOGGED
@@ -421,15 +335,12 @@ fn tabs_keep_their_place_and_a_second_click_goes_back_to_the_root() {
     h.app.navigate(Route::Settings);
     assert_eq!(h.app.tab, 4);
     // The YouTube tab keeps its place too, and turning YouTube Music off forgets it.
-    let store = Arc::new(MemoryStore::default());
-    store.set(mock_ytm::COOKIE).unwrap();
-    h.app.ytm.store = store;
     h.app.set_ytm_enabled(true);
     h.app.select_tab(Route::YouTube(YtTab::Home));
-    h.app.navigate(Route::YouTube(YtTab::Albums));
+    h.app.navigate(Route::Album(album));
     h.app.select_tab(Route::Home);
     h.app.select_tab(Route::YouTube(YtTab::Home));
-    assert_eq!(h.app.route, Route::YouTube(YtTab::Albums));
+    assert_eq!(h.app.route, Route::Album(album));
     h.app.select_tab(Route::Settings);
     h.app.set_ytm_enabled(false);
     h.app.select_tab(Route::Home);

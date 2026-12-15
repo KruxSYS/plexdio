@@ -486,30 +486,10 @@ fn continuation(v: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `logged_in` from the response context: `Some(false)` when YouTube served the call signed out.
-pub fn logged_in(v: &Value) -> Option<bool> {
-    let params = v
-        .pointer("/responseContext/serviceTrackingParams")?
-        .as_array()?;
-    params
-        .iter()
-        .filter_map(|s| s.get("params")?.as_array())
-        .flatten()
-        .find(|p| p.get("key").and_then(Value::as_str) == Some("logged_in"))
-        .and_then(|p| p.get("value")?.as_str())
-        .map(|v| v == "1")
-}
-
 pub fn visitor_data(v: &Value) -> Option<String> {
     v.pointer("/responseContext/visitorData")
         .and_then(Value::as_str)
         .map(str::to_string)
-}
-
-/// The signed-in account's display name from `account/account_menu`.
-pub fn account_name(v: &Value) -> Option<String> {
-    let h = find_key(v, &["activeAccountHeaderRenderer"])?;
-    Some(text(h.get("accountName"))).filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]
@@ -623,20 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn live_player_and_context() {
-        // The fixtures were trimmed of serviceTrackingParams; this is the live shape.
-        let v = serde_json::json!({ "responseContext": { "serviceTrackingParams": [
-            { "service": "CSI", "params": [{ "key": "c", "value": "WEB_REMIX" }] },
-            { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": "0" }] } ] } });
-        assert_eq!(logged_in(&v), Some(false));
-        assert_eq!(logged_in(&fixture("player_visionos")), None);
+    fn live_context_has_a_visitor_id() {
         assert!(visitor_data(&fixture("home")).is_some());
-    }
-
-    #[test]
-    fn account_menu_name() {
-        let v = serde_json::json!({ "actions": [{ "openPopupAction": { "popup": { "multiPageMenuRenderer": { "header": { "activeAccountHeaderRenderer": { "accountName": { "runs": [{ "text": "Jo" }] } } } } } } }] });
-        assert_eq!(account_name(&v).as_deref(), Some("Jo"));
-        assert_eq!(account_name(&serde_json::json!({ "actions": [] })), None);
     }
 }
