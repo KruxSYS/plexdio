@@ -4,9 +4,25 @@
 
 use super::catalog::CatalogDb;
 use super::client::{Endpoints, YtClient};
-use super::{Page, Result};
-use std::sync::mpsc::{channel, Sender};
+use super::{Page, Result, YtError};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How often the session is refreshed while the app runs (Google's PSIDTS lasts a few hours).
+pub const REFRESH_EVERY: Duration = Duration::from_secs(45 * 60);
+/// Rotated cookies are saved at most this often (a refresh saves at once).
+pub const SAVE_EVERY: Duration = Duration::from_secs(60);
+
+/// A cookie on its way to the secure store; `Debug` never shows it.
+#[derive(Clone, PartialEq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
 
 /// What the UI asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +48,8 @@ pub enum Response {
     Page { key: String, result: Result<Page> },
     More { key: String, result: Result<Page> },
     Search { query: String, result: Result<Page> },
+    /// The cookie changed (Google rotated it): save it.
+    Cookie(Secret),
 }
 
 impl Response {
@@ -42,8 +60,72 @@ impl Response {
             Response::Page { result, .. }
             | Response::More { result, .. }
             | Response::Search { result, .. } => result.as_ref().err(),
+            Response::Cookie(_) => None,
         };
         err == Some(&super::YtError::SignedOut)
+    }
+}
+
+/// Run one request; `None` for those without an answer.
+fn handle(worker: &YtClient, db: Option<&CatalogDb>, req: Request) -> Option<Response> {
+    Some(match req {
+        // Checking the sign-in also refreshes the session (at start-up).
+        Request::Account => Response::Account(checked_refresh(worker)),
+        Request::Page(key) => {
+            let result = worker.browse(&key);
+            if let (Ok(p), Some(db)) = (&result, db) {
+                db.save_page(&key, p);
+            }
+            Response::Page { key, result }
+        }
+        Request::More { key, token } => {
+            let result = worker.continuation(&token);
+            if let (Ok(p), Some(db)) = (&result, db) {
+                db.save_songs(p.songs());
+            }
+            Response::More { key, result }
+        }
+        Request::Search(query) => {
+            let result = worker.search(&query, None);
+            Response::Search { query, result }
+        }
+        Request::ClearCache => {
+            if let Some(db) = db {
+                db.clear();
+                log::info!("youtube page cache cleared");
+            }
+            return None;
+        }
+    })
+}
+
+/// Refresh the session and check it signs in; a signed-out answer is checked a second time
+/// before it counts. Only [`YtError::SignedOut`] after both means the sign-in is gone; network
+/// errors and 5xx never do.
+pub fn checked_refresh(worker: &YtClient) -> Result<String> {
+    match worker.refresh() {
+        Err(YtError::SignedOut) => {
+            log::info!("youtube: the session looked signed out; checking again");
+            std::thread::sleep(RECHECK_PAUSE);
+            worker.refresh()
+        }
+        r => r,
+    }
+}
+
+#[cfg(not(test))]
+const RECHECK_PAUSE: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const RECHECK_PAUSE: Duration = Duration::from_millis(10);
+
+/// A signed-out answer whose re-check could not reach YouTube: report that error instead.
+fn demote(resp: Response, e: YtError) -> Response {
+    match resp {
+        Response::Account(_) => Response::Account(Err(e)),
+        Response::Page { key, .. } => Response::Page { key, result: Err(e) },
+        Response::More { key, .. } => Response::More { key, result: Err(e) },
+        Response::Search { query, .. } => Response::Search { query, result: Err(e) },
+        c @ Response::Cookie(_) => c,
     }
 }
 
@@ -71,35 +153,54 @@ impl Service {
                         .map_err(|e| log::warn!("youtube cache db: {e}"))
                         .ok()
                 });
-                while let Ok(req) = rx.recv() {
-                    let resp = match req {
-                        Request::Account => Response::Account(worker.account_name()),
-                        Request::Page(key) => {
-                            let result = worker.browse(&key);
-                            if let (Ok(p), Some(db)) = (&result, &db) {
-                                db.save_page(&key, p);
-                            }
-                            Response::Page { key, result }
+                let mut saved_gen = worker.generation();
+                let mut saved_at = Instant::now();
+                let mut next_refresh = Instant::now() + REFRESH_EVERY;
+                let save = |saved_gen: &mut u64, saved_at: &mut Instant, now: bool| {
+                    let g = worker.generation();
+                    if g != *saved_gen && (now || saved_at.elapsed() >= SAVE_EVERY) {
+                        if let Some(c) = worker.cookie() {
+                            deliver(Response::Cookie(Secret(c)));
                         }
-                        Request::More { key, token } => {
-                            let result = worker.continuation(&token);
-                            if let (Ok(p), Some(db)) = (&result, &db) {
-                                db.save_songs(p.songs());
-                            }
-                            Response::More { key, result }
-                        }
-                        Request::Search(query) => {
-                            let result = worker.search(&query, None);
-                            Response::Search { query, result }
-                        }
-                        Request::ClearCache => {
-                            if let Some(db) = &db {
-                                db.clear();
-                                log::info!("youtube page cache cleared");
+                        *saved_gen = g;
+                        *saved_at = Instant::now();
+                    }
+                };
+                loop {
+                    let wait = next_refresh.saturating_duration_since(Instant::now());
+                    let req = match rx.recv_timeout(wait) {
+                        Ok(r) => r,
+                        Err(RecvTimeoutError::Timeout) => {
+                            next_refresh = Instant::now() + REFRESH_EVERY;
+                            if worker.signed_in() {
+                                let res = checked_refresh(&worker);
+                                save(&mut saved_gen, &mut saved_at, true);
+                                // Only news goes to the UI: a name, or a sign-in that is really gone.
+                                if matches!(res, Ok(_) | Err(YtError::SignedOut)) {
+                                    deliver(Response::Account(res));
+                                }
                             }
                             continue;
                         }
+                        Err(RecvTimeoutError::Disconnected) => break,
                     };
+                    if req == Request::Account {
+                        next_refresh = Instant::now() + REFRESH_EVERY;
+                    }
+                    let Some(resp) = handle(&worker, db.as_ref(), req.clone()) else {
+                        continue;
+                    };
+                    let resp = if resp.signed_out() && req != Request::Account {
+                        // One signed-out answer is not an expiry: refresh, re-check, retry once.
+                        match checked_refresh(&worker) {
+                            Ok(_) => handle(&worker, db.as_ref(), req).unwrap_or(resp),
+                            Err(YtError::SignedOut) => resp,
+                            Err(e) => demote(resp, e),
+                        }
+                    } else {
+                        resp
+                    };
+                    save(&mut saved_gen, &mut saved_at, matches!(resp, Response::Account(_)));
                     if let Some(e) = match &resp {
                         Response::Account(Err(e)) => Some(e),
                         Response::Page { result: Err(e), .. }
@@ -111,6 +212,7 @@ impl Service {
                     }
                     deliver(resp);
                 }
+                save(&mut saved_gen, &mut saved_at, true);
                 if let Some(db) = db {
                     db.trim();
                 }

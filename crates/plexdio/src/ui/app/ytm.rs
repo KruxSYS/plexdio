@@ -57,6 +57,8 @@ pub struct YtState {
     pub sign_in: Option<SignInDialog>,
     /// Bumped per sign-in attempt; stale validations are ignored.
     attempt: u64,
+    /// The attempt that re-checks Android's WebView cookie without a dialog.
+    silent: Option<u64>,
     /// Pages of the tab and of opened albums/artists/playlists, by browse id (`search:<q>` for
     /// searches).
     pub pages: HashMap<String, PageState>,
@@ -94,6 +96,7 @@ impl YtState {
             status: YtStatus::Off,
             sign_in: None,
             attempt: 0,
+            silent: None,
             pages: HashMap::new(),
             search: String::new(),
             query: None,
@@ -285,9 +288,19 @@ impl PlexdioApp {
             return; // turned off since it was asked
         }
         if r.signed_out() {
-            self.ytm_expired();
+            self.ytm_signed_out();
         }
         match r {
+            Response::Cookie(c) => {
+                // Google rotated the session: keep the new cookie (not logged).
+                if self.ytm.store.get().as_deref() != Some(c.0.as_str()) {
+                    match self.ytm.store.set(&c.0) {
+                        Ok(()) => log::debug!("youtube: rotated sign-in saved"),
+                        Err(e) => log::warn!("could not save the rotated YouTube sign-in: {e}"),
+                    }
+                    crate::platform::sync_ytm_cookie(&c.0);
+                }
+            }
             Response::Account(res) => {
                 if !matches!(res, Err(YtError::SignedOut)) {
                     self.ytm.status = match res {
@@ -452,6 +465,30 @@ impl PlexdioApp {
         }
     }
 
+    /// The worker found the session signed out even after refreshing and re-checking it. On
+    /// Android the sign-in WebView may still hold a working session: re-read it silently and
+    /// check that first; only then is the sign-in expired.
+    fn ytm_signed_out(&mut self) {
+        let current = self.ytm.service.as_ref().and_then(|s| s.client.cookie());
+        let reread = crate::platform::reread_ytm_cookie()
+            .and_then(|c| auth::parse_cookie(&c).ok())
+            .filter(|c| Some(c) != current.as_ref());
+        match reread {
+            Some(cookie) if self.ytm.silent.is_none() => {
+                log::info!("youtube: checking the sign-in WebView's session before giving up");
+                self.ytm.attempt += 1;
+                let attempt = self.ytm.attempt;
+                self.ytm.silent = Some(attempt);
+                let endpoints = self.ytm.endpoints.clone();
+                self.jobs.spawn("ytm-sign-in", move || {
+                    let res = YtClient::new(endpoints, Some(cookie.clone())).account_name();
+                    Msg::YtmSignedIn(attempt, cookie, res)
+                });
+            }
+            _ => self.ytm_expired(),
+        }
+    }
+
     /// The stored cookie stopped working: say so and offer to sign in again.
     fn ytm_expired(&mut self) {
         if self.ytm.status != YtStatus::Expired {
@@ -499,6 +536,14 @@ impl PlexdioApp {
         res: Result<String, YtError>,
     ) {
         if attempt != self.ytm.attempt || self.ytm.service.is_none() {
+            return;
+        }
+        let silent = self.ytm.silent.take() == Some(attempt);
+        if silent && res.is_err() {
+            // The WebView's session is gone too (network errors: try again next time).
+            if matches!(res, Err(YtError::SignedOut | YtError::NeedsSignIn)) {
+                self.ytm_expired();
+            }
             return;
         }
         match res {

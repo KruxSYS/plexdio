@@ -102,6 +102,88 @@ pub fn authorization(cookie: &str) -> Option<String> {
     sapisid(cookie).map(|s| sapisidhash(s, ORIGIN, now))
 }
 
+/// Cookies the session cannot do without: a `Set-Cookie` never removes these.
+const KEEP: &[&str] = &["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
+
+/// Merge `Set-Cookie` response headers into a `Cookie` request value, as a browser's jar would:
+/// a cookie is replaced by name, a deleted or expired one (`Max-Age<=0`, an `Expires` in the past,
+/// an empty value) is dropped, except the SAPISID ones. Google rotates `__Secure-*PSIDTS`, SIDCC
+/// and friends this way. `Some(new)` only when the cookie changed.
+pub fn merge_set_cookie(cookie: &str, set_cookies: &[&str]) -> Option<String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut jar: Vec<(String, String)> = cookie
+        .split(';')
+        .filter_map(|kv| kv.trim().split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .filter(|(k, _)| !k.is_empty())
+        .collect();
+    let mut changed = false;
+    for sc in set_cookies {
+        let mut parts = sc.split(';');
+        let Some((name, value)) = parts.next().and_then(|p| p.trim().split_once('=')) else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim().trim_matches('"'));
+        if name.is_empty() {
+            continue;
+        }
+        let mut gone = value.is_empty();
+        for attr in parts {
+            let (k, v) = attr.trim().split_once('=').unwrap_or((attr.trim(), ""));
+            if k.eq_ignore_ascii_case("max-age") {
+                gone |= v.trim().parse::<i64>().is_ok_and(|a| a <= 0);
+            } else if k.eq_ignore_ascii_case("expires") {
+                gone |= http_date(v).is_some_and(|t| t <= now);
+            }
+        }
+        let pos = jar.iter().position(|(k, _)| k == name);
+        match (gone, pos) {
+            (true, Some(i)) if !KEEP.contains(&name) => {
+                jar.remove(i);
+                changed = true;
+            }
+            (true, _) => {}
+            (false, Some(i)) if jar[i].1 != value => {
+                jar[i].1 = value.to_string();
+                changed = true;
+            }
+            (false, Some(_)) => {}
+            (false, None) => {
+                jar.push((name.to_string(), value.to_string()));
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+}
+
+/// Seconds since the epoch of an HTTP date (`Thu, 01 Jan 1970 00:00:01 GMT`, also with dashes).
+fn http_date(s: &str) -> Option<i64> {
+    let f: Vec<&str> = s.split([' ', '-', ',']).filter(|p| !p.is_empty()).collect();
+    // [Wdy, DD, Mon, YYYY, HH:MM:SS, GMT]
+    let day: i64 = f.get(1)?.parse().ok()?;
+    let mon = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        .iter()
+        .position(|m| f.get(2).is_some_and(|x| x.eq_ignore_ascii_case(m)))? as i64
+        + 1;
+    let mut year: i64 = f.get(3)?.parse().ok()?;
+    if year < 100 {
+        year += if year < 70 { 2000 } else { 1900 };
+    }
+    let hms: Vec<i64> = f.get(4)?.split(':').filter_map(|x| x.parse().ok()).collect();
+    if hms.len() != 3 {
+        return None;
+    }
+    // Days from civil (Howard Hinnant).
+    let y = if mon <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (mon + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hms[0] * 3600 + hms[1] * 60 + hms[2])
+}
+
 /// Remove cookie values from a string before it goes near a log.
 pub fn redact(s: &str, cookie: Option<&str>) -> String {
     let mut out = s.to_string();
@@ -124,6 +206,43 @@ mod tests {
 
     const C: &str =
         "SID=abc; HSID=def; SAPISID=sapi/xyz; __Secure-3PAPISID=sapi/xyz; LOGIN_INFO=AFmmF2s";
+
+    #[test]
+    fn set_cookie_replaces_by_name_and_adds() {
+        let c = "SID=a; SAPISID=s1; __Secure-3PSIDTS=old";
+        let m = merge_set_cookie(c, &["__Secure-3PSIDTS=new; Path=/; Secure; HttpOnly", "SIDCC=x; Max-Age=3600"]).unwrap();
+        assert_eq!(m, "SID=a; SAPISID=s1; __Secure-3PSIDTS=new; SIDCC=x");
+        // Same values again: nothing changed.
+        assert_eq!(merge_set_cookie(&m, &["__Secure-3PSIDTS=new; Path=/"]), None);
+        assert_eq!(merge_set_cookie(&m, &[]), None);
+    }
+
+    #[test]
+    fn set_cookie_deletes_expired_but_keeps_sapisid() {
+        let c = "SID=a; SAPISID=s1; __Secure-3PAPISID=s1; SIDCC=x; NID=n";
+        let m = merge_set_cookie(
+            c,
+            &[
+                "SIDCC=; Max-Age=0",
+                "NID=gone; Expires=Thu, 01-Jan-1970 00:00:01 GMT",
+                "SAPISID=; Max-Age=0",
+                "__Secure-3PAPISID=x; expires=Thu, 01 Jan 1970 00:00:01 GMT",
+            ],
+        )
+        .unwrap();
+        assert_eq!(m, "SID=a; SAPISID=s1; __Secure-3PAPISID=s1");
+        assert_eq!(sapisid(&m), Some("s1"));
+        // A future expiry is a normal update.
+        let m2 = merge_set_cookie(&m, &["SID=b; Expires=Fri, 31 Dec 2100 23:59:59 GMT"]).unwrap();
+        assert!(m2.starts_with("SID=b;"));
+    }
+
+    #[test]
+    fn http_dates() {
+        assert_eq!(http_date("Thu, 01 Jan 1970 00:00:01 GMT"), Some(1));
+        assert_eq!(http_date("Tue, 15 Dec 2026 12:00:00 GMT"), Some(1_797_336_000));
+        assert_eq!(http_date("garbage"), None);
+    }
 
     #[test]
     fn raw_cookie() {

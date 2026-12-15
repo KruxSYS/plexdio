@@ -150,6 +150,25 @@ pub fn clear_ytm_login() {
     android::clear_ytm_login();
 }
 
+/// The in-app sign-in's current cookie, re-read silently (Android's CookieManager); `None`
+/// elsewhere or when it holds no signed-in session.
+pub fn reread_ytm_cookie() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        android::read_ytm_cookie()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
+/// Keep the in-app sign-in's session (Android's WebView) in step with the app's rotated cookie.
+pub fn sync_ytm_cookie(_cookie: &str) {
+    #[cfg(target_os = "android")]
+    android::sync_ytm_cookie(_cookie);
+}
+
 /// A cookie the in-app sign-in captured, once.
 pub fn take_ytm_cookie() -> Option<String> {
     #[cfg(target_os = "android")]

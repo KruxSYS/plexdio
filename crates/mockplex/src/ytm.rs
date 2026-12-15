@@ -42,6 +42,25 @@ pub struct YtFaults {
     pub player_calls: HashMap<String, u32>,
     /// Stream (videoplayback) requests per video id.
     pub stream_calls: HashMap<String, u32>,
+    /// Videos listed without a length (like queue/radio/Home entries); `/player` still has one.
+    pub no_length: HashSet<String>,
+    /// The next this many signed-in checks answer signed out (a hiccup), then it works again.
+    pub signed_out_once: u32,
+    /// `__Secure-3PSIDTS` rotations sent so far (`Set-Cookie` on signed-in answers and on
+    /// `/RotateCookies`, like Google's session refresh).
+    pub rotations: u32,
+}
+
+/// Prefix of the rotated `__Secure-3PSIDTS` values the mock hands out.
+pub const ROTATED_PREFIX: &str = "mockts-";
+
+/// A `Set-Cookie` that rotates `__Secure-3PSIDTS` and deletes `SIDCC`.
+fn rotate(st: &mut State, mut r: Resp) -> Resp {
+    st.ytm.rotations += 1;
+    let v = format!("__Secure-3PSIDTS={ROTATED_PREFIX}{}; Path=/; Domain=.youtube.com; Secure; HttpOnly; Max-Age=63072000", st.ytm.rotations);
+    r.add_header(tiny_http::Header::from_bytes("Set-Cookie", v).unwrap());
+    r.add_header(tiny_http::Header::from_bytes("Set-Cookie", "SIDCC=; Max-Age=0; Path=/").unwrap());
+    r
 }
 
 pub struct Song {
@@ -216,9 +235,19 @@ pub fn route(
             ))
         }
         ["ytm", "videoplayback", vid] => Some(stream(st, vid, range)),
+        ["RotateCookies"] => {
+            let ok = headers.get("cookie").is_some_and(|c| c.split(';').any(|kv| kv.trim() == "SAPISID=mock-sapisid"));
+            let r = status(if ok { 200 } else { 401 });
+            Some(if ok { rotate(st, r) } else { r })
+        }
         ["youtubei", "v1", rest @ ..] => {
             let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let signed_in = signed_in(st, headers);
+            let mut signed_in = signed_in(st, headers);
+            if signed_in && st.ytm.signed_out_once > 0 {
+                st.ytm.signed_out_once -= 1;
+                signed_in = false;
+            }
+            let no_length = st.ytm.no_length.clone();
             let resp = match rest {
                 ["browse"] => browse(&base, &req, signed_in),
                 ["search"] => search(&base, &req, signed_in),
@@ -228,7 +257,11 @@ pub fn route(
                 _ => return Some(status(404)),
             };
             Some(match resp {
-                Some(v) => json_resp(200, &with_context(v, signed_in)),
+                Some(mut v) => {
+                    strip_lengths(&mut v, &no_length);
+                    let r = json_resp(200, &with_context(v, signed_in));
+                    if signed_in { rotate(st, r) } else { r }
+                }
                 None => json_resp(
                     400,
                     &json!({ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } }),
@@ -259,6 +292,28 @@ fn signed_in(st: &State, headers: &HashMap<String, String>) -> bool {
                 && hex.bytes().all(|b| b.is_ascii_hexdigit())
         });
     has_cookie && auth.starts_with("SAPISIDHASH ") && hash_ok && !st.ytm.expired
+}
+
+/// Drop the length column of the rows of `ids` (they then have no `lengthText` anywhere).
+fn strip_lengths(v: &mut Value, ids: &HashSet<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    match v {
+        Value::Object(m) => {
+            let hit = m
+                .get("playlistItemData")
+                .and_then(|p| p.get("videoId"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.contains(id));
+            if hit {
+                m.remove("fixedColumns");
+            }
+            m.values_mut().for_each(|x| strip_lengths(x, ids));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| strip_lengths(x, ids)),
+        _ => {}
+    }
 }
 
 fn with_context(mut v: Value, signed_in: bool) -> Value {

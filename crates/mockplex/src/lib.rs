@@ -377,7 +377,7 @@ fn handle(mut req: Request, state: &Arc<Mutex<State>>) {
         }
         st.requests.push(LoggedRequest { method: method.to_string(), path: path.clone(), query: query.clone() });
     }
-    if path.starts_with("/youtubei/") || path.starts_with("/ytm/") {
+    if path.starts_with("/youtubei/") || path.starts_with("/ytm/") || path == "/RotateCookies" {
         let mut body = Vec::new();
         let _ = req.as_reader().take(1 << 20).read_to_end(&mut body);
         let headers: HashMap<String, String> =

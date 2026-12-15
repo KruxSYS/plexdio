@@ -6,7 +6,7 @@
 mod jni_call;
 pub mod media;
 
-pub use jni_call::{clear_ytm_login, launch_extra, launch_flag, move_task_to_back, open_url, set_activity, start_ytm_login};
+pub use jni_call::{clear_ytm_login, read_ytm_cookie, sync_ytm_cookie, launch_extra, launch_flag, move_task_to_back, open_url, set_activity, start_ytm_login};
 pub use winit::platform::android::activity::AndroidApp;
 
 use crate::config::Config;

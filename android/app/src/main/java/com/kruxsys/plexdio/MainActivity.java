@@ -177,6 +177,16 @@ public class MainActivity extends NativeActivity {
         YtLoginActivity.clearCookies();
     }
 
+    /** The sign-in WebView's current music.youtube.com cookie, read silently (no UI), or null. */
+    public String readYtCookie() {
+        return YtLoginActivity.currentCookie();
+    }
+
+    /** Write the app's rotated cookie back into the WebView's session so both stay current. */
+    public void syncYtCookie(String cookie) {
+        YtLoginActivity.syncCookies(cookie);
+    }
+
     /** Opens a link in the browser. */
     public boolean openUrl(String url) {
         try {

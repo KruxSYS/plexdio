@@ -121,6 +121,27 @@ pub fn start_ytm_login() -> bool {
     with_activity("startYtLogin", |env, act| env.call_method(act, "startYtLogin", "()Z", &[])?.z()).unwrap_or(false)
 }
 
+/// The sign-in WebView's cookie, read silently from CookieManager (no UI).
+pub fn read_ytm_cookie() -> Option<String> {
+    with_activity("readYtCookie", |env, act| {
+        let o = env.call_method(act, "readYtCookie", "()Ljava/lang/String;", &[])?.l()?;
+        if o.is_null() {
+            return Ok(None);
+        }
+        let s: String = env.get_string(&jni::objects::JString::from(o))?.into();
+        Ok(Some(s))
+    })
+    .flatten()
+}
+
+/// Put the app's (rotated) cookie back into the sign-in WebView's CookieManager.
+pub fn sync_ytm_cookie(cookie: &str) {
+    let _ = with_activity("syncYtCookie", |env, act| {
+        let s = env.new_string(cookie)?;
+        env.call_method(act, "syncYtCookie", "(Ljava/lang/String;)V", &[JValue::Object(&s)]).map(|_| ())
+    });
+}
+
 /// Forget the sign-in WebView's cookies.
 pub fn clear_ytm_login() {
     let _ = with_activity("clearYtLogin", |env, act| env.call_method(act, "clearYtLogin", "()V", &[]).map(|_| ()));

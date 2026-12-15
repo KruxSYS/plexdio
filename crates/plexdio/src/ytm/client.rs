@@ -10,6 +10,7 @@ use super::stream::ClientDef;
 use super::{Page, Result, YtError};
 use serde_json::{json, Value};
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ pub struct Endpoints {
     pub music: String,
     /// `https://www.youtube.com` (`player`).
     pub www: String,
+    /// `https://accounts.youtube.com` (`RotateCookies`, the session refresh).
+    pub accounts: String,
 }
 
 impl Endpoints {
@@ -33,6 +36,7 @@ impl Endpoints {
         Self {
             music: "https://music.youtube.com".into(),
             www: "https://www.youtube.com".into(),
+            accounts: "https://accounts.youtube.com".into(),
         }
     }
 
@@ -41,7 +45,8 @@ impl Endpoints {
         let base = base.trim_end_matches('/').to_string();
         Self {
             music: base.clone(),
-            www: base,
+            www: base.clone(),
+            accounts: base,
         }
     }
 }
@@ -51,6 +56,8 @@ pub struct YtClient {
     pub endpoints: Endpoints,
     cookie: RwLock<Option<String>>,
     visitor: Mutex<Option<String>>,
+    /// Bumped whenever a `Set-Cookie` changed the cookie (the service then saves it).
+    generation: AtomicU64,
 }
 
 pub fn agent(timeout: Duration) -> ureq::Agent {
@@ -69,7 +76,54 @@ impl YtClient {
             endpoints,
             cookie: RwLock::new(cookie),
             visitor: Mutex::new(None),
+            generation: AtomicU64::new(0),
         }
+    }
+
+    /// How many times responses have changed the cookie so far.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    /// Merge a response's `Set-Cookie` headers into the cookie (signed in only).
+    fn absorb(&self, set_cookies: &[String]) {
+        if set_cookies.is_empty() {
+            return;
+        }
+        let refs: Vec<&str> = set_cookies.iter().map(String::as_str).collect();
+        if let Ok(mut c) = self.cookie.write() {
+            if let Some(merged) = c.as_deref().and_then(|cur| auth::merge_set_cookie(cur, &refs)) {
+                *c = Some(merged);
+                self.generation.fetch_add(1, Ordering::Relaxed);
+                log::debug!("youtube: session cookie rotated ({} Set-Cookie)", refs.len());
+            }
+        }
+    }
+
+    /// Refresh the session the way a browser tab does: `POST accounts.youtube.com/RotateCookies`
+    /// (Google answers with fresh `__Secure-*PSIDTS` cookies), then a cheap signed-in call whose
+    /// `Set-Cookie` is merged too. `Ok(name)` when the session still signs in.
+    pub fn refresh(&self) -> Result<String> {
+        let Some(cookie) = self.cookie() else {
+            return Err(YtError::NeedsSignIn);
+        };
+        let headers = [
+            ("Content-Type", "application/json".to_string()),
+            ("Origin", "https://www.youtube.com".to_string()),
+            ("Referer", "https://www.youtube.com/".to_string()),
+            ("User-Agent", BROWSER_UA.to_string()),
+            ("Cookie", cookie),
+        ];
+        match self.send(
+            &format!("{}/RotateCookies", self.endpoints.accounts),
+            &headers,
+            br#"[000,"-0000000000000000000"]"#,
+        ) {
+            Ok((s, _)) if (200..300).contains(&s) => log::info!("youtube: session refreshed (RotateCookies {s})"),
+            Ok((s, _)) => log::info!("youtube: RotateCookies answered {s}"),
+            Err(e) => log::info!("youtube: RotateCookies failed: {e}"),
+        }
+        self.account_name()
     }
 
     pub fn set_cookie(&self, cookie: Option<String>) {
@@ -86,20 +140,24 @@ impl YtClient {
         self.cookie().is_some()
     }
 
-    fn post(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value> {
-        let mut req = self
-            .agent
-            .post(url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json");
+    /// POST and read the answer; `Set-Cookie` headers are merged into the cookie on the way.
+    fn send(&self, url: &str, headers: &[(&str, String)], body: &[u8]) -> Result<(u16, Vec<u8>)> {
+        let mut req = self.agent.post(url);
         for (k, v) in headers {
             req = req.header(*k, v.as_str());
         }
-        let resp = req.send(body.to_string().as_bytes()).map_err(|e| match e {
+        let resp = req.send(body).map_err(|e| match e {
             ureq::Error::Timeout(_) => YtError::Network("timed out".into()),
             other => YtError::Network(auth::redact(&other.to_string(), self.cookie().as_deref())),
         })?;
         let status = resp.status().as_u16();
+        let set: Vec<String> = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect();
+        self.absorb(&set);
         let mut bytes = Vec::new();
         resp.into_body()
             .into_with_config()
@@ -107,6 +165,16 @@ impl YtClient {
             .reader()
             .read_to_end(&mut bytes)
             .map_err(|e| YtError::Network(e.to_string()))?;
+        Ok((status, bytes))
+    }
+
+    fn post(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value> {
+        let mut all = vec![
+            ("Content-Type", "application/json".to_string()),
+            ("Accept", "application/json".to_string()),
+        ];
+        all.extend(headers.iter().cloned());
+        let (status, bytes) = self.send(url, &all, body.to_string().as_bytes())?;
         match status {
             200..=299 => serde_json::from_slice(&bytes).map_err(|e| YtError::Parse(e.to_string())),
             401 if self.signed_in() => Err(YtError::SignedOut),
