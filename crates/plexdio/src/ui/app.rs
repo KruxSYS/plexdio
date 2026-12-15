@@ -589,6 +589,7 @@ impl PlexdioApp {
             touch: touch::TouchState::default(),
             ytm: ytm::YtState::new(opts_ytm_url.as_deref()),
         };
+        crate::ytm::stream::set_quality(app.config.ytm_quality);
         if app.config.ytm_enabled {
             app.ytm_attach();
         }

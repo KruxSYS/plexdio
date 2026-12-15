@@ -22,6 +22,7 @@ pub mod overlay;
 pub mod parse;
 pub mod service;
 pub mod stream;
+pub mod ytdlp_install;
 
 use serde::{Deserialize, Serialize};
 

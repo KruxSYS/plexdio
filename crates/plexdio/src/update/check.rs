@@ -93,7 +93,7 @@ pub fn check(base: &str, channel: Channel, current: &version::Version, arch: &st
 
 /// Agent for package downloads: a long overall limit (slow links), but a stalled connection
 /// still fails.
-pub(super) fn download_agent() -> ureq::Agent {
+pub(crate) fn download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(30)))

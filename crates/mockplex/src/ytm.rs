@@ -615,6 +615,9 @@ fn player(st: &mut State, base: &str, req: &Value, headers: &HashMap<String, Str
     if !st.ytm.no_140.contains(&vid) {
         formats.push(json!({ "itag": 140, "url": format!("{base}/ytm/videoplayback/{vid}?itag=140&expire=1"), "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
             "bitrate": 130000, "contentLength": len.to_string(), "approxDurationMs": (song.secs * 1000).to_string(), "audioQuality": "AUDIO_QUALITY_MEDIUM" }));
+        // The low tier (real YouTube: HE-AAC, ~48 kb/s; here the same file, told apart by itag).
+        formats.push(json!({ "itag": 139, "url": format!("{base}/ytm/videoplayback/{vid}?itag=139&expire=1"), "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+            "bitrate": 48000, "contentLength": len.to_string(), "approxDurationMs": (song.secs * 1000).to_string(), "audioQuality": "AUDIO_QUALITY_LOW" }));
     }
     json_resp(
         200,

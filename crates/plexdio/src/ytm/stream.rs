@@ -7,8 +7,12 @@
 //! `extractor/youtube/_base.py` `INNERTUBE_CLIENTS` is the reference: entries with
 //! `REQUIRE_JS_PLAYER: False` and no HTTPS `GVS_PO_TOKEN_POLICY`).
 //!
-//! On desktop, a `yt-dlp` already on the PATH is the last resort (`yt-dlp -f 140 -g`). Nothing is
-//! bundled or downloaded.
+//! On desktop, yt-dlp is the last resort (`yt-dlp -f 140 -g`): the copy installed from Settings
+//! (see [`super::ytdlp_install`]) first, then one on the PATH. Nothing is bundled.
+//!
+//! [`YtQuality`] picks between the two AAC formats these clients offer: itag 140 (about 128 kb/s
+//! AAC-LC) and itag 139 (about 48 kb/s HE-AAC). There is no AAC format in between, so there is
+//! no "Normal" tier.
 //!
 //! URLs expire after a few hours, so a song is resolved when it is opened, never when listed.
 //! YouTube throttles one long download of a whole file to about twice real time, but serves
@@ -20,6 +24,57 @@ use serde_json::Value;
 
 /// Bytes per range request when downloading a stream.
 pub const CHUNK: u64 = 1 << 20;
+
+/// YouTube Music stream quality (Settings → YouTube Music).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum YtQuality {
+    /// itag 140, about 128 kb/s (the best these clients give).
+    #[default]
+    High,
+    /// itag 139, about 48 kb/s HE-AAC.
+    Low,
+}
+
+impl YtQuality {
+    pub const ALL: [YtQuality; 2] = [YtQuality::High, YtQuality::Low];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            YtQuality::High => "High (Auto)",
+            YtQuality::Low => "Low",
+        }
+    }
+
+    /// The preferred itag.
+    pub fn itag(self) -> u64 {
+        match self {
+            YtQuality::High => 140,
+            YtQuality::Low => 139,
+        }
+    }
+
+    /// yt-dlp's `-f` format selector.
+    pub fn ytdlp_format(self) -> &'static str {
+        match self {
+            YtQuality::High => "140/bestaudio[ext=m4a]",
+            YtQuality::Low => "139/worstaudio[ext=m4a]/bestaudio[ext=m4a]",
+        }
+    }
+}
+
+static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set the quality used from the next stream resolved on.
+pub fn set_quality(q: YtQuality) {
+    QUALITY.store(q as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn quality() -> YtQuality {
+    match QUALITY.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => YtQuality::Low,
+        _ => YtQuality::High,
+    }
+}
 
 /// A client that gets plain stream URLs without a PO token or JS player.
 #[derive(Debug)]
@@ -81,8 +136,9 @@ pub struct Resolved {
     pub via: &'static str,
 }
 
-/// The AAC stream of a player response, or why there is none.
-pub fn pick(v: &Value) -> Result<(String, Option<u64>)> {
+/// The AAC stream of a player response for quality `q` (the preferred itag, else the closest AAC
+/// format), or why there is none. Returns the URL, length and itag.
+pub fn pick(v: &Value, q: YtQuality) -> Result<(String, Option<u64>, u64)> {
     let status = v
         .pointer("/playabilityStatus/status")
         .and_then(Value::as_str)
@@ -105,18 +161,20 @@ pub fn pick(v: &Value) -> Result<(String, Option<u64>)> {
             .and_then(Value::as_str)
             .is_some_and(|m| m.starts_with("audio/mp4") && m.contains("mp4a"))
     };
+    let bitrate = |f: &&Value| f.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
     let f = formats
         .iter()
         .filter(usable)
-        .find(|f| f.get("itag").and_then(Value::as_u64) == Some(140))
+        .find(|f| f.get("itag").and_then(Value::as_u64) == Some(q.itag()))
         .or_else(|| {
-            formats
-                .iter()
-                .filter(usable)
-                .filter(aac)
-                .max_by_key(|f| f.get("bitrate").and_then(Value::as_u64).unwrap_or(0))
+            let all = formats.iter().filter(usable).filter(aac);
+            match q {
+                YtQuality::High => all.max_by_key(bitrate),
+                YtQuality::Low => all.min_by_key(bitrate),
+            }
         })
         .ok_or_else(|| YtError::Unplayable("no AAC audio stream".into()))?;
+    let itag = f.get("itag").and_then(Value::as_u64).unwrap_or(0);
     let url = f
         .get("url")
         .and_then(Value::as_str)
@@ -126,16 +184,17 @@ pub fn pick(v: &Value) -> Result<(String, Option<u64>)> {
         .get("contentLength")
         .and_then(Value::as_str)
         .and_then(|s| s.parse().ok());
-    Ok((url, len))
+    Ok((url, len, itag))
 }
 
 /// Resolve a video through the client table, then yt-dlp (desktop, when installed).
 pub fn resolve(client: &YtClient, video_id: &str) -> Result<Resolved> {
+    let q = quality();
     let mut last = YtError::Unplayable("no stream client configured".into());
     for (round, c) in CLIENTS.iter().enumerate() {
-        match client.player(c, video_id).and_then(|v| pick(&v)) {
-            Ok((url, length)) => {
-                log::debug!("youtube: {video_id} resolved via {}", c.key);
+        match client.player(c, video_id).and_then(|v| pick(&v, q)) {
+            Ok((url, length, itag)) => {
+                log::info!("youtube: {video_id} resolved via {} (itag {itag}, quality {q:?})", c.key);
                 return Ok(Resolved {
                     url,
                     length,
@@ -155,7 +214,7 @@ pub fn resolve(client: &YtClient, video_id: &str) -> Result<Resolved> {
             }
         }
     }
-    if let Some(r) = ytdlp::resolve(video_id) {
+    if let Some(r) = ytdlp::resolve(video_id, q) {
         return r;
     }
     Err(last)
@@ -180,11 +239,16 @@ impl crate::audio::source::StreamResolver for Resolver {
 
 /// The `yt-dlp` fallback (desktop only, and only when the user has it installed).
 pub mod ytdlp {
-    use super::{Resolved, Result, YtError};
+    use super::{Resolved, Result, YtError, YtQuality};
     use std::path::PathBuf;
 
-    /// `yt-dlp` on the PATH, looked up once.
+    /// The yt-dlp to run: the one installed from Settings, else one on the PATH.
     pub fn path() -> Option<PathBuf> {
+        super::super::ytdlp_install::installed().or_else(path_lookup)
+    }
+
+    /// `yt-dlp` on the PATH, looked up once.
+    pub fn path_lookup() -> Option<PathBuf> {
         static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
         FOUND
             .get_or_init(|| {
@@ -205,7 +269,7 @@ pub mod ytdlp {
             .clone()
     }
 
-    pub fn resolve(video_id: &str) -> Option<Result<Resolved>> {
+    pub fn resolve(video_id: &str, q: YtQuality) -> Option<Result<Resolved>> {
         let exe = path()?;
         if !video_id
             .bytes()
@@ -216,7 +280,7 @@ pub mod ytdlp {
         let mut cmd = std::process::Command::new(exe);
         cmd.args([
             "-f",
-            "140/bestaudio[ext=m4a]",
+            q.ytdlp_format(),
             "-g",
             "--no-warnings",
             "--no-playlist",
@@ -259,7 +323,7 @@ pub mod ytdlp {
             .map(str::to_string);
         Some(match url {
             Some(url) => {
-                log::debug!("youtube: {video_id} resolved via yt-dlp");
+                log::info!("youtube: {video_id} resolved via yt-dlp (quality {q:?})");
                 Ok(Resolved {
                     url,
                     length: None,
@@ -294,8 +358,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let (url, len) = pick(&v).unwrap();
-        assert!(url.contains("itag=140"));
+        let (url, len, itag) = pick(&v, YtQuality::High).unwrap();
+        assert!(url.contains("itag=140") && itag == 140);
         assert!(len.unwrap() > 1_000_000);
     }
 
@@ -305,17 +369,38 @@ mod tests {
             { "itag": 251, "url": "u251", "mimeType": "audio/webm; codecs=\"opus\"" },
             { "itag": 139, "url": "u139", "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 48000 },
         ] } });
-        assert_eq!(pick(&v).unwrap().0, "u139");
+        assert_eq!(pick(&v, YtQuality::High).unwrap().0, "u139");
         let opus = json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": [{ "itag": 251, "url": "u", "mimeType": "audio/webm" }] } });
-        assert!(matches!(pick(&opus), Err(YtError::Unplayable(_))));
+        assert!(matches!(pick(&opus, YtQuality::High), Err(YtError::Unplayable(_))));
         let cipher = json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": [{ "itag": 140, "signatureCipher": "s=..", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"" }] } });
-        assert!(pick(&cipher).is_err());
+        assert!(pick(&cipher, YtQuality::Low).is_err());
+    }
+
+    #[test]
+    fn quality_picks_the_closest_aac_format() {
+        let both = json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": [
+            { "itag": 140, "url": "u140", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000 },
+            { "itag": 139, "url": "u139", "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 48000 },
+            { "itag": 251, "url": "u251", "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 140000 },
+        ] } });
+        assert_eq!(pick(&both, YtQuality::High).unwrap().2, 140);
+        assert_eq!(pick(&both, YtQuality::Low).unwrap().2, 139);
+        // Only 140 offered: Low falls back to it.
+        let only = json!({ "playabilityStatus": { "status": "OK" }, "streamingData": { "adaptiveFormats": [
+            { "itag": 140, "url": "u140", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"" },
+        ] } });
+        assert_eq!(pick(&only, YtQuality::Low).unwrap().2, 140);
+        set_quality(YtQuality::Low);
+        assert_eq!(quality(), YtQuality::Low);
+        set_quality(YtQuality::High);
+        assert_eq!(quality(), YtQuality::High);
+        assert!(YtQuality::Low.ytdlp_format().starts_with("139/"));
     }
 
     #[test]
     fn unplayable_reason_is_kept() {
         let v = json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot" } });
-        let Err(YtError::Unplayable(msg)) = pick(&v) else {
+        let Err(YtError::Unplayable(msg)) = pick(&v, YtQuality::High) else {
             panic!()
         };
         assert!(msg.contains("not a bot") && msg.contains("LOGIN_REQUIRED"));

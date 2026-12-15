@@ -66,6 +66,21 @@ pub struct YtState {
     pub query: Option<String>,
     /// Continuation pages fetched per list.
     more: HashMap<String, u32>,
+    /// Settings → yt-dlp: what is installed, and the Install/Update job.
+    pub ytdlp: Arc<std::sync::Mutex<YtdlpState>>,
+}
+
+/// The yt-dlp row of Settings (desktop). Filled by background threads.
+#[derive(Debug, Default)]
+pub struct YtdlpState {
+    /// The version check has been started.
+    pub checked: bool,
+    /// Path and `--version` of the yt-dlp the fallback would run (outer `None`: not known yet).
+    pub found: Option<Option<(std::path::PathBuf, Option<String>)>>,
+    /// Downloading: (bytes done, total or 0).
+    pub progress: Option<(u64, u64)>,
+    /// Result of the last Install/Update.
+    pub result: Option<Result<String, String>>,
 }
 
 impl YtState {
@@ -83,6 +98,7 @@ impl YtState {
             search: String::new(),
             query: None,
             more: HashMap::new(),
+            ytdlp: Default::default(),
         }
     }
 
@@ -594,22 +610,125 @@ impl PlexdioApp {
             Some(false) => self.ytm_sign_out(),
             None => {}
         }
-        if !cfg!(target_os = "android") {
-            let found = crate::ytm::stream::ytdlp::path().is_some();
-            setting_row(
-                ui,
-                "yt-dlp",
-                Some("Only used as a fallback when YouTube changes how songs stream"),
-                |ui| {
-                    ui.label(
-                        RichText::new(if found { "found" } else { "not found" }).color(if found {
-                            theme::TEXT
-                        } else {
-                            theme::TEXT_DIM
-                        }),
-                    );
-                },
-            );
+        let mut q = self.config.ytm_quality;
+        setting_row(
+            ui,
+            "Stream quality",
+            Some("High is about 128 kb/s AAC, Low about 48 kb/s. Applies from the next song (songs already cached play as cached)"),
+            |ui| {
+                egui::ComboBox::from_id_salt("ytm-quality")
+                    .selected_text(q.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for v in crate::ytm::stream::YtQuality::ALL {
+                            ui.selectable_value(&mut q, v, v.label());
+                        }
+                    });
+            },
+        );
+        if q != self.config.ytm_quality {
+            self.config.ytm_quality = q;
+            crate::ytm::stream::set_quality(q);
+            self.save_config();
+        }
+        if crate::ytm::ytdlp_install::asset_name().is_some() {
+            self.settings_ytdlp(ui);
+        }
+    }
+
+    /// Look up the yt-dlp the fallback would run, and its version, off the UI thread.
+    fn ytdlp_check(&self, ctx: &egui::Context) {
+        let st = self.ytm.ytdlp.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = crate::ytm::stream::ytdlp::path()
+                .map(|p| {
+                    let v = crate::ytm::ytdlp_install::version(&p);
+                    (p, v)
+                });
+            if let Ok(mut s) = st.lock() {
+                s.found = Some(found);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Settings → YouTube Music → yt-dlp: status, Install/Update, progress, result.
+    fn settings_ytdlp(&mut self, ui: &mut egui::Ui) {
+        let (start_check, desc, busy, installed, progress, result) = {
+            let Ok(mut s) = self.ytm.ytdlp.lock() else { return };
+            let start = !s.checked;
+            s.checked = true;
+            let installed = crate::ytm::ytdlp_install::installed().is_some();
+            let desc = match &s.found {
+                None => "Checking…".to_string(),
+                Some(Some((p, v))) => {
+                    let v = v.as_deref().unwrap_or("version unknown");
+                    if installed {
+                        format!("{v}, installed by Plexdio ({})", p.display())
+                    } else {
+                        format!("{v}, on the PATH ({})", p.display())
+                    }
+                }
+                Some(None) => "Not installed. Only used as a fallback when YouTube changes how songs stream".to_string(),
+            };
+            (start, desc, s.progress.is_some(), installed, s.progress, s.result.clone())
+        };
+        if start_check {
+            self.ytdlp_check(ui.ctx());
+        }
+        let mut go = false;
+        setting_row(ui, "yt-dlp", Some(&desc), |ui| {
+            if busy {
+                let (done, total) = progress.unwrap_or((0, 0));
+                if total > 0 {
+                    ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(120.0).show_percentage());
+                } else {
+                    theme::spinner(ui, 16.0);
+                    ui.label(RichText::new(format!("{:.1} MB", done as f64 / 1e6)).color(theme::TEXT_DIM));
+                }
+            } else {
+                let label = if installed { "Update yt-dlp" } else { "Install yt-dlp" };
+                if theme::secondary_button(ui, label).clicked() {
+                    go = true;
+                }
+            }
+        });
+        match &result {
+            Some(Ok(v)) if !busy => {
+                ui.label(RichText::new(format!("yt-dlp {v} installed and verified against SHA2-256SUMS.")).size(12.0).color(theme::TEXT_DIM));
+            }
+            Some(Err(e)) if !busy => {
+                ui.add(egui::Label::new(RichText::new(format!("yt-dlp: {e}")).size(12.0).color(theme::ERROR)).wrap());
+            }
+            _ => {}
+        }
+        if go {
+            let st = self.ytm.ytdlp.clone();
+            if let Ok(mut s) = st.lock() {
+                s.progress = Some((0, 0));
+                s.result = None;
+            }
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let mut last = std::time::Instant::now();
+                let r = crate::ytm::ytdlp_install::install(&mut |done, total| {
+                    if last.elapsed().as_millis() > 100 {
+                        last = std::time::Instant::now();
+                        if let Ok(mut s) = st.lock() {
+                            s.progress = Some((done, total));
+                        }
+                        ctx.request_repaint();
+                    }
+                });
+                if let Ok(mut s) = st.lock() {
+                    s.progress = None;
+                    s.result = Some(r);
+                    s.checked = false; // look again (path and version)
+                    s.found = None;
+                }
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -622,10 +741,12 @@ impl PlexdioApp {
             .inner_margin(egui::Margin::same(20))
             .corner_radius(theme::RADIUS);
         let touch = self.is_touch();
+        // Never wider than the window, whatever is pasted.
+        let screen_w = ctx.content_rect().width();
         let width = if touch {
-            (ctx.content_rect().width() - 64.0).clamp(200.0, 560.0)
+            (screen_w - 64.0).clamp(200.0, 560.0)
         } else {
-            520.0
+            (screen_w - 80.0).clamp(200.0, 520.0)
         };
         let mut submit = false;
         let mut cancel = false;
@@ -651,13 +772,40 @@ impl PlexdioApp {
             if theme::secondary_button(ui, "Open music.youtube.com").clicked() {
                 open_site = true;
             }
-            ui.add(
-                egui::TextEdit::multiline(&mut d.text)
-                    .hint_text("Request headers, the Cookie value, or a cURL command")
-                    .desired_rows(5)
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Monospace),
-            );
+            // A fixed-size box: long pastes (a cURL command is often 10-20 KB, the cookie one
+            // unbroken line) wrap at its width and scroll inside it.
+            let box_h = if touch { 110.0 } else { 120.0 };
+            egui::Frame::NONE
+                .stroke(ui.visuals().widgets.inactive.bg_stroke)
+                .corner_radius(theme::RADIUS)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    egui::ScrollArea::vertical()
+                        .id_salt("ytm-paste")
+                        .max_height(box_h)
+                        .min_scrolled_height(box_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut d.text)
+                                    .hint_text("Request headers, the Cookie value, or a cURL command")
+                                    .desired_rows(5)
+                                    .desired_width(width - 16.0)
+                                    .frame(egui::Frame::NONE)
+                                    .layouter(&mut |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                                        // Break anywhere, so an unbroken cookie still wraps.
+                                        let mut job = egui::text::LayoutJob::simple(
+                                            text.as_str().to_owned(),
+                                            egui::TextStyle::Monospace.resolve(ui.style()),
+                                            ui.visuals().widgets.inactive.text_color(),
+                                            wrap_width,
+                                        );
+                                        job.wrap.break_anywhere = true;
+                                        ui.ctx().fonts_mut(|f| f.layout_job(job))
+                                    }),
+                            );
+                        });
+                });
             let place = match store {
                 "file" => "a file only you can read",
                 other => other,

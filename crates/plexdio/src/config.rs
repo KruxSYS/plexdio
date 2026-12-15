@@ -97,6 +97,8 @@ pub struct Config {
     /// YouTube Music tab (Settings → YouTube Music). Off by default: with it off there is no tab,
     /// no badges and no request to YouTube.
     pub ytm_enabled: bool,
+    /// YouTube Music stream quality; applies from the next song that starts.
+    pub ytm_quality: crate::ytm::stream::YtQuality,
 }
 
 impl Default for Config {
@@ -142,6 +144,7 @@ impl Default for Config {
             last_update_result: None,
             pending_update: None,
             ytm_enabled: false,
+            ytm_quality: Default::default(),
         }
     }
 }
@@ -223,8 +226,10 @@ mod tests {
         // A 0.2.5 config file: every field it had, and no `ytm_enabled`.
         let mut old = serde_json::to_value(Config { volume: 0.5, ..Config::default() }).unwrap();
         old.as_object_mut().unwrap().remove("ytm_enabled");
+        old.as_object_mut().unwrap().remove("ytm_quality");
         let c: Config = serde_json::from_value(old).unwrap();
         assert!(!c.ytm_enabled);
+        assert_eq!(c.ytm_quality, crate::ytm::stream::YtQuality::High);
         assert_eq!(c.volume, 0.5, "the rest of the file still loads");
         assert!(!Config::default().ytm_enabled, "off by default");
         let on = Config { ytm_enabled: true, ..Config::default() };

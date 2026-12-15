@@ -236,6 +236,14 @@ impl TrackDecoder {
         if frames == 0 {
             return Ok(false);
         }
+        if spec.rate != self.in_rate && spec.rate > 0 && self.frames_in == 0 && self.pending.is_empty() {
+            // The container's rate is not what the codec outputs: HE-AAC (YouTube's itag 139)
+            // signals 44.1 kHz, but symphonia decodes only its AAC-LC core, at half that rate.
+            // Resample from what is actually decoded, or it plays at double speed.
+            log::debug!("decoder outputs {} Hz, container says {} Hz", spec.rate, self.in_rate);
+            self.in_rate = spec.rate;
+            self.converter = if spec.rate == self.out_rate { None } else { Some(RateConverter::new(spec.rate, self.out_rate)?) };
+        }
         self.frames_in += frames as u64;
         let scratch = match self.scratch.as_mut() {
             Some(s) if s.capacity() >= frames * spec.channels.count() => s,
@@ -312,6 +320,25 @@ impl TrackDecoder {
 
 #[cfg(test)]
 mod tests {
+    /// Decodes `PLEXDIO_DECODE_SAMPLE` and prints its rate and length (used to check that a
+    /// YouTube itag 139 HE-AAC file plays at the right speed). Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn decode_a_sample_file() {
+        let Some(path) = std::env::var_os("PLEXDIO_DECODE_SAMPLE") else { return };
+        let f = std::fs::File::open(path).unwrap();
+        let mut d = super::TrackDecoder::open(Box::new(f), Some("m4a"), 48_000).unwrap();
+        let mut frames = 0usize;
+        while !d.is_eof() {
+            let b = d.next_block(4096).unwrap();
+            frames += b.len() / 2;
+            if b.is_empty() && d.is_eof() {
+                break;
+            }
+        }
+        println!("source rate {} out rate {} seconds {:.2}", d.sample_rate(), d.out_rate(), frames as f64 / d.out_rate() as f64);
+    }
+
     #[test]
     fn only_formats_this_build_reads_skip_the_transcoder() {
         for (codec, container) in [("flac", "flac"), ("aac", "mp4"), ("alac", "mp4"), ("mp3", "mp3"), ("vorbis", "ogg"), ("pcm", "wav"), ("aac", "aac"), ("", "")] {
