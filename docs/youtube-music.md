@@ -74,10 +74,27 @@ search keep working meanwhile.
 ## Playing
 
 A YouTube song is resolved to a stream when it starts playing, not before: stream addresses
-expire after a few hours. Plexdio asks YouTube for the plain AAC stream (itag 140, about
-128 kb/s) that its decoder already plays, and downloads it in 1 MiB pieces. One long request is
+expire after a few hours. Plexdio asks YouTube for a plain AAC stream that its decoder already
+plays, and downloads it in 1 MiB pieces. One long request is
 throttled to about twice real time; pieces download at full speed. A song that can't be streamed
 is skipped with the usual banner, like a broken Plex file.
+
+### Stream quality
+
+Settings → YouTube Music → **Stream quality** picks the stream. It applies from the next song that
+starts; songs already in the audio cache play as cached.
+
+| Setting | Stream | Bitrate |
+|---|---|---|
+| **High (Auto)** (default) | itag 140, AAC-LC | about 128 kb/s |
+| **Low** | itag 139, HE-AAC | about 48 kb/s |
+
+If the preferred stream isn't offered, Plexdio takes the closest AAC stream there is (the highest
+bitrate for High, the lowest for Low). There is **no "Normal" tier**: the clients Plexdio can use
+offer only these two AAC streams (the 256 kb/s itag 141 is for YouTube Premium apps, and the Opus
+streams need a decoder Plexdio doesn't have), so a third setting would play the same thing as one
+of these. Low uses about a third of the data, but sounds noticeably duller: Plexdio's decoder
+plays HE-AAC's core layer, which carries frequencies up to about 11 kHz.
 
 ### The client table (when YouTube breaks streams)
 
@@ -93,9 +110,29 @@ visitor id YouTube answers "Sign in to confirm you're not a bot", so Plexdio fet
 
 ### yt-dlp as a fallback (Windows and Linux)
 
-If none of the clients works and **yt-dlp is installed and on your PATH**, Plexdio asks it for the
-stream (`yt-dlp -f 140 -g`). Plexdio doesn't ship, download or update yt-dlp. Settings → YouTube
-Music shows whether it was found. Android has no fallback.
+If none of the clients works and yt-dlp is available, Plexdio asks it for the stream
+(`yt-dlp -f 140/bestaudio[ext=m4a] -g`, or `-f 139/worstaudio[ext=m4a]/bestaudio[ext=m4a]` on
+Low). It runs the copy Plexdio installed first, then a `yt-dlp` on your PATH. Android has no
+fallback.
+
+**Install yt-dlp / Update yt-dlp** (Settings → YouTube Music, Windows and Linux) downloads the
+official standalone binary from the latest yt-dlp release on GitHub
+(`github.com/yt-dlp/yt-dlp/releases/latest`): `yt-dlp.exe` on Windows, `yt-dlp_linux` on Linux.
+It checks the file against the release's `SHA2-256SUMS` before keeping it, so a bad or
+tampered download is thrown away. On Linux it is made executable. The row shows the progress,
+the result and the version (`yt-dlp --version`); once installed, the button reads **Update
+yt-dlp** and fetches the latest release again. The binary goes in a `bin` folder in Plexdio's
+settings folder:
+
+| Install | yt-dlp is kept in |
+|---|---|
+| Windows (installed or standalone exe) | `%APPDATA%\Plexdio\bin\yt-dlp.exe` |
+| Windows portable | `<Plexdio folder>\Data\config\bin\yt-dlp.exe` |
+| Linux | `~/.config/Plexdio/bin/yt-dlp` |
+| `PLEXDIO_HOME` set | `$PLEXDIO_HOME/config/bin/yt-dlp` |
+
+Delete that file to uninstall it. Plexdio never runs or updates yt-dlp on its own; it is only used
+for songs the client table can't stream.
 
 ## Caching
 

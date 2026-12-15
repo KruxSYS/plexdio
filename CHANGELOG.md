@@ -10,6 +10,38 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+More YouTube Music, and tabs that remember where you were. For Windows, Linux and Android.
+
+### Added
+
+- **YouTube Music stream quality** (Settings → YouTube Music): High (Auto), about 128 kb/s, as
+  before, or Low, about 48 kb/s, to save data. It applies from the next song. There is no
+  in-between setting because YouTube offers no stream in between to these apps.
+- **Install yt-dlp** (Settings → YouTube Music, Windows and Linux). One click downloads the
+  official yt-dlp from its GitHub releases, checks it against the published checksums, and keeps
+  it in Plexdio's settings folder. The row shows the version, and the button becomes **Update
+  yt-dlp**. Plexdio uses this copy first when YouTube changes how songs stream, then one on your
+  PATH.
+- **YouTube Music on Home.** With YouTube Music on, Home shows a row of its quick picks and
+  shelves. Cards open or play just as they do in the YouTube Music tab. The row loads in the
+  background and never holds up your Plex Home.
+- **Tabs remember their place.** Switch from an album open in Library to Home and back, and the
+  album is still open where you left it, scrolled where it was, with Back still working. This
+  works in every tab, YouTube Music included, on desktop and Android. Clicking the tab you are
+  already on still takes you to its start.
+
+### Fixed
+
+- **Pasting a long sign-in no longer stretches the YouTube Music sign-in box.** A cURL command or
+  cookie of any length now wraps and scrolls inside a box of fixed size. The dialog stays within
+  the window, with its buttons in view.
+- **Pages opened from Home stay under Home** in the sidebar and tab bar, instead of lighting up
+  Library or Playlists.
+- With trace logging turned on (`PLEXDIO_LOG=trace`), the network library no longer writes whole
+  requests, YouTube cookie included, to the log.
+
 ## [0.3.1] - 2026-12-15
 
 A tidy YouTube Music search. Windows only; Linux and Android stay on 0.3.0.

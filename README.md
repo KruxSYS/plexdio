@@ -444,8 +444,19 @@ usual pages. **Off by default**, and with it off Plexdio makes no request to You
   fallback. The cookie goes in the same secure store as the Plex token and is never logged.
   When it expires, a banner offers to sign in again.
 - **Playback**: songs are resolved when they start, through a small table of YouTube clients that
-  hand out plain AAC streams (no JavaScript engine, no new dependencies), with yt-dlp as a fallback
-  if it is on your PATH (desktop). They use the normal audio and artwork caches and their settings.
+  hand out plain AAC streams (no JavaScript engine, no new dependencies). They use the normal audio
+  and artwork caches and their settings.
+- **Quality**: **High (Auto)**, about 128 kb/s AAC (the default), or **Low**, about 48 kb/s
+  HE-AAC. There is no Normal tier: these clients offer no AAC stream in between. It applies from
+  the next song.
+- **yt-dlp fallback (Windows, Linux)**: if no client can stream a song, Plexdio asks yt-dlp, with
+  the same quality. **Install yt-dlp** in Settings downloads the official binary from the latest
+  yt-dlp GitHub release, checks it against the release's `SHA2-256SUMS` and keeps it in `bin` in
+  Plexdio's settings folder (`%APPDATA%\Plexdio\bin`, `Data\config\bin` beside the portable exe,
+  `~/.config/Plexdio/bin`); then the button reads **Update yt-dlp**. A yt-dlp on your PATH is
+  used when Plexdio hasn't installed one.
+- **On Home**: a YouTube Music row (quick picks and the first shelves of YouTube Music's Home)
+  between Made for you and Your playlists, loaded in the background.
 - **Playlists**: a YouTube song added to a Plex playlist goes in as the matching Plex track when
   there surely is one; otherwise it is kept on this device (`playlist_overlay.json`) and shown in
   the playlist with a **YouTube** label. Your YouTube playlists are listed (read-only) on the
