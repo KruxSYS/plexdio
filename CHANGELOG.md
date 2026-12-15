@@ -10,6 +10,24 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+Two YouTube Music fixes. For Windows, Linux and Android.
+
+### Fixed
+
+- **The YouTube Music sign-in lasts.** Google renews a signed-in session's cookies as it is used;
+  Plexdio used to ignore that and kept sending the cookie you pasted, so the sign-in soon looked
+  expired. It now keeps every renewed cookie (saved in the secure store, at most once a minute),
+  and refreshes the session itself at start-up and about every 45 minutes while it runs. One
+  signed-out answer no longer ends the sign-in: Plexdio refreshes and checks again first, and
+  network errors or YouTube outages never sign you out. On Android, the in-app sign-in's session
+  is kept in step and is checked before the sign-in is declared expired.
+- **The end time shows for every YouTube Music song.** Songs listed without a length (queue,
+  radio and Home entries) showed a blank or 0:00 end time. The length now comes from the stream
+  YouTube hands out, or from the audio itself, and the timeline, the queue and the system media
+  controls update as soon as it is known.
+
 ## [0.4.0] - 2026-12-15
 
 More YouTube Music, and tabs that remember where you were. For Windows, Linux and Android.

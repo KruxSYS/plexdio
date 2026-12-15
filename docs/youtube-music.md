@@ -64,10 +64,23 @@ It is only ever sent to YouTube, and never written to the log. Signed-in request
 and the matching `SAPISIDHASH` authorisation, as the YouTube Music website does. **Sign out**
 deletes it (on Android it also forgets the sign-in page's own session).
 
+### The sign-in refreshes itself
+
+Google renews a signed-in session's cookies (`__Secure-*PSIDTS`, `SIDCC`, …) through `Set-Cookie`
+as the session is used, and stops accepting the old ones after a while. Plexdio works like a
+browser tab here: every `Set-Cookie` from YouTube or Google is merged into the stored cookie
+(replaced by name, deleted ones dropped, `SAPISID` always kept), and the result is saved to the
+secure store when it changes, at most once a minute. At start-up and about every 45 minutes it
+also refreshes the session the way a YouTube page does (`POST accounts.youtube.com/RotateCookies`,
+then a signed-in account check). A failed refresh is logged, without the cookie, and does not sign
+you out. On Android, the renewed cookie is also written back to the in-app sign-in's WebView.
+
 ### When the sign-in expires
 
-Browser cookies stop working after a while (Google rotates sessions). When YouTube answers a
-signed-in request as signed out, Plexdio shows *Your YouTube Music sign-in has expired* with a
+A single signed-out answer is not trusted: Plexdio refreshes the session and checks it again
+first, and network errors and YouTube outages never count. On Android it also re-reads the in-app
+sign-in's session silently and uses that if it still works. Only when all of that fails does
+Plexdio show *Your YouTube Music sign-in has expired* with a
 **Sign in again** link, and Settings shows *Sign-in expired*. Sign in again the same way. Home and
 search keep working meanwhile.
 

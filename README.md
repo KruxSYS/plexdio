@@ -442,7 +442,9 @@ usual pages. **Off by default**, and with it off Plexdio makes no request to You
   On Windows and Linux you paste the request headers, the cookie or a "Copy as cURL" from a
   music.youtube.com tab. On Android, Google's sign-in page opens in the app, with paste as the
   fallback. The cookie goes in the same secure store as the Plex token and is never logged.
-  When it expires, a banner offers to sign in again.
+  Plexdio keeps the session fresh by itself (Google's renewed cookies are saved, and the session
+  is refreshed about every 45 minutes), so the sign-in lasts. If it really expires, a banner
+  offers to sign in again.
 - **Playback**: songs are resolved when they start, through a small table of YouTube clients that
   hand out plain AAC streams (no JavaScript engine, no new dependencies). They use the normal audio
   and artwork caches and their settings.
