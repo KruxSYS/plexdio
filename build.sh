@@ -21,6 +21,8 @@
 #   8. publishes into the volume (as `publish`), unless --no-publish
 #   options: --channel stable|beta (stable)  --released YYYY-MM-DD (the CHANGELOG date)
 #            --volume NAME  --no-publish  --releases-dir DIR (releases/)  --no-android (Windows + Linux only)
+#            --no-linux (no tarball; with --no-android a Windows-only release: the Linux and Android
+#            manifests keep pointing at the last version that had those packages)
 #
 # publish: copies releases/ into a Docker volume through a throwaway alpine container without network (the files
 #   travel as a tar stream, so a remote Docker daemon works too). Binaries first, then api/releases.json, then the
@@ -221,7 +223,7 @@ publish() {
 }
 
 release() {
-  local channel=stable released="" volume=$DEFAULT_VOLUME publish_it=1 rel=releases android=1
+  local channel=stable released="" volume=$DEFAULT_VOLUME publish_it=1 rel=releases android=1 linux=1
   while [ $# -gt 0 ]; do
     case "$1" in
       --channel) channel=$2; shift 2 ;;
@@ -229,6 +231,7 @@ release() {
       --volume) volume=$2; shift 2 ;;
       --no-publish) publish_it=0; shift ;;
       --no-android) android=0; shift ;;
+      --no-linux) linux=0; shift ;;
       --releases-dir) rel=$2; shift 2 ;;
       *) echo "release: unknown option $1" >&2; exit 2 ;;
     esac
@@ -249,8 +252,11 @@ release() {
   echo "== Plexdio $ver ($channel, $released)"
 
   build_exe
-  build_linux
-  local linux_pkg="dist/Plexdio-$ver-linux-x64.tar.gz" apk_pkg=()
+  local linux_pkg="" apk_pkg=()
+  if [ "$linux" = 1 ]; then
+    build_linux
+    linux_pkg="dist/Plexdio-$ver-linux-x64.tar.gz"
+  fi
   if [ "$android" = 1 ]; then
     build_android release
     apk_pkg=("$APK")

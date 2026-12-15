@@ -615,6 +615,8 @@ names and the manifests all take it from there.
    SHA-256 sums; `--no-android` leaves the APK out. The packages are `arch` values in the manifests:
    `x64-setup`, `x64`, `linux-x64` and `android`. Only the Windows ones update themselves; the other
    two manifests exist so the download page asks `/api/v1/version` the same way for every package.
+   `--no-linux --no-android` makes a Windows-only release: the Linux and Android manifests keep
+   offering the last version that had those packages.
 
    **Android release key.** It is not in the repository: `PLEXDIO_SIGNING_ENV` (default
    `../secrets/android-signing.env`, i.e. `/work/projects/plexmusicplayer/secrets/`, mode 600) sets
