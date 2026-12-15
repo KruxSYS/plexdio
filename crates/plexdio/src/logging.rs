@@ -51,10 +51,16 @@ fn rotated_name(path: &Path, i: usize) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Third-party chatter kept out of the log even at trace level: rustls, and ureq, whose
+/// trace output dumps whole requests (headers, so cookies) as hex.
+pub fn is_noise(metadata: &log::Metadata) -> bool {
+    let t = metadata.target();
+    (t.starts_with("rustls") || t.starts_with("ureq")) && metadata.level() > log::Level::Warn
+}
+
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= self.level
-            && !(metadata.target().starts_with("rustls") && metadata.level() > log::Level::Warn)
+        metadata.level() <= self.level && !is_noise(metadata)
     }
 
     fn log(&self, record: &log::Record) {

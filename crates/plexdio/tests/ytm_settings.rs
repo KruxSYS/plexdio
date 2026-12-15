@@ -23,10 +23,14 @@ struct Capture;
 static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 impl log::Log for Capture {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
+    /// Everything the app's own logger would write, at trace level.
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        !plexdio::logging::is_noise(m)
     }
     fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
         if let Ok(mut l) = LOGGED.lock() {
             l.push(format!("{} {}: {}", r.level(), r.target(), r.args()));
         }
