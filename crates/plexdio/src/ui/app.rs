@@ -3874,7 +3874,10 @@ impl PlexdioApp {
                 });
             } else {
                 match &route {
-                    Route::Home => detail::home_view(ui, &mut vc, &greeting),
+                    Route::Home => {
+                        let yt_home = if self.ytm.service.is_some() { self.ytm.pages.get(super::views::youtube::HOME) } else { None };
+                        detail::home_view(ui, &mut vc, &greeting, yt_home)
+                    }
                     Route::Library(tab) => {
                         if self.browse.downloaded_ver != self.offline_dl.ver {
                             self.browse.downloaded = self.offline_dl.files.keys().copied().collect();

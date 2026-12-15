@@ -375,7 +375,8 @@ pub fn genre_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, genre: &Arc<str>) {
     }
 }
 
-pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str) {
+/// `yt_home`: YouTube Music's Home page while YouTube Music is on (its section follows the mixes).
+pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str, yt_home: Option<&super::youtube::PageState>) {
     let lib = ctx.lib;
     egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
         ui.label(RichText::new(greeting).size(28.0).strong());
@@ -432,6 +433,10 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str) {
                     }
                 },
             );
+        }
+
+        if yt_home.is_some() {
+            super::youtube::home_section(ui, ctx, yt_home);
         }
 
         if !lib.playlists.is_empty() {

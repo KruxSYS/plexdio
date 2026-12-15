@@ -383,6 +383,9 @@ impl PlexdioApp {
                     self.ytm_request(yview::tab_key(tab), false);
                 }
             }
+            // The YouTube Music section of the Plex Home page (from the same page cache as the
+            // tab; the worker fetches it while Plex Home draws).
+            Route::Home => self.ytm_request(yview::HOME, false),
             Route::Playlists if self.ytm.signed_in() => {
                 // The account's playlists join the Plex ones.
                 self.ytm_request(yview::LIB_PLAYLISTS, false);

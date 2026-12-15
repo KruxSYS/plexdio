@@ -369,6 +369,58 @@ fn open_entry(ctx: &mut ViewCtx, e: Entry, songs: &[Id]) {
     }
 }
 
+/// The YouTube Music section of the Plex Home page: the first cards of YouTube Music's Home
+/// (quick picks and the shelves after it). Nothing while it loads; one quiet line if it failed.
+/// A click does what it does in the YouTube Music tab.
+pub fn home_section(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: Option<&PageState>) {
+    const MAX: usize = 12;
+    let view = match state {
+        Some(PageState::Ready(v)) => v,
+        Some(PageState::Failed(_)) => {
+            super::common::section(ui, "YouTube Music");
+            ui.label(RichText::new("YouTube Music couldn't load right now.").size(12.0).color(theme::TEXT_DIM));
+            return;
+        }
+        _ => return,
+    };
+    let lib = ctx.lib;
+    // Each card with the songs of its shelf, so a song card plays on through its shelf.
+    let mut cards: Vec<(Card, usize)> = Vec::new();
+    let shelf_songs: Vec<Vec<Id>> = view.sections.iter().map(|s| s.songs()).collect();
+    'outer: for (si, s) in view.sections.iter().enumerate() {
+        for e in &s.entries {
+            if cards.len() >= MAX {
+                break 'outer;
+            }
+            if let Some(c) = Card::of(lib, *e) {
+                cards.push((c, si));
+            }
+        }
+    }
+    if cards.is_empty() {
+        return;
+    }
+    super::common::section(ui, "YouTube Music");
+    let mut open = None;
+    card_row(
+        ui,
+        ctx.art,
+        cards.len(),
+        false,
+        "home-ytm",
+        |i| cards[i].0.item(),
+        |i, r| {
+            if r.clicked() {
+                open = Some(i);
+            }
+        },
+    );
+    if let Some(i) = open {
+        let (c, si) = &cards[i];
+        open_entry(ctx, c.entry, &shelf_songs[*si]);
+    }
+}
+
 /// A page of shelves. Home shows every shelf as a row of cards; search shows songs as a track
 /// list and the rest as card rows.
 /// Search results in Plexdio's order. YouTube returns one ranked, untitled list mixing songs,
