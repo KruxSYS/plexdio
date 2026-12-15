@@ -10,6 +10,18 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
+A tidy YouTube Music search. Windows only; Linux and Android stay on 0.3.0.
+
+### Fixed
+
+- **YouTube Music search results are laid out properly again.** YouTube changed how it sends
+  search results, and every song showed up as its own one-row list numbered 1, with albums and
+  playlists scattered in between and lengths of 0:00. Results now show the top result, then one
+  list of songs, then albums, artists and playlists. Songs whose length YouTube doesn't send show
+  no length instead of 0:00, and podcast episodes are left out.
+
 ## [0.3.0] - 2026-12-14
 
 YouTube Music, as an optional tab next to your Plex library.
