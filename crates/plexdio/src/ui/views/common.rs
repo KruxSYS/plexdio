@@ -593,10 +593,12 @@ pub fn track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: TableOp
         let sr = Rect::from_center_size(egui::pos2(rect.right() - dur_w - 14.0, cy), egui::vec2(14.0, 14.0));
         icons::paint(ui.painter(), sr, Icon::StarFilled, theme::ACCENT.linear_multiply(0.8));
     }
+    // Unknown length (YouTube search rows don't say): blank rather than 0:00.
+    let dur = if t.duration_ms > 0 { fmt_duration(t.duration_ms as u64) } else { String::new() };
     ui.painter().text(
         egui::pos2(rect.right() - 12.0, cy),
         Align2::RIGHT_CENTER,
-        fmt_duration(t.duration_ms as u64),
+        dur,
         FontId::proportional(13.0),
         theme::TEXT_DIM,
     );
@@ -688,7 +690,8 @@ fn touch_track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: Table
         clipped(ui, egui::pos2(text_right + 8.0, cy), &t.album, 13.5, theme::TEXT_DIM, album_w - 8.0, Align2::LEFT_CENTER);
     }
     if show_dur {
-        ui.painter().text(egui::pos2(trail.left() - 4.0, cy), Align2::RIGHT_CENTER, fmt_duration(t.duration_ms as u64), FontId::proportional(13.5), theme::TEXT_DIM);
+        let dur = if t.duration_ms > 0 { fmt_duration(t.duration_ms as u64) } else { String::new() };
+        ui.painter().text(egui::pos2(trail.left() - 4.0, cy), Align2::RIGHT_CENTER, dur, FontId::proportional(13.5), theme::TEXT_DIM);
     }
     // Trailing control: drag handle in Edit mode, ⋮ otherwise.
     if editing {

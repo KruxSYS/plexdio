@@ -12,6 +12,7 @@ def trim(o, keep):
         return [trim(x, keep) for x in o[:keep]]
     return o
 src, dst = sys.argv[1], sys.argv[2]
+KEEP = int(os.environ.get("KEEP", "5"))
 os.makedirs(dst, exist_ok=True)
 for name in sys.argv[3:]:
     d = json.load(open(f'{src}/{name}.json'))
@@ -20,5 +21,5 @@ for name in sys.argv[3:]:
         sd['adaptiveFormats'] = [f for f in sd.get('adaptiveFormats', []) if f.get('itag') in (140, 251, 139)]
         for f in sd['adaptiveFormats']: f['url'] = 'https://rr1---sn-mock.googlevideo.com/videoplayback?itag=%s&expire=1&id=REDACTED' % f['itag']
         sd.pop('serverAbrStreamingUrl', None); sd.pop('hlsManifestUrl', None); sd.pop('expiresInSeconds', None)
-    json.dump(trim(d, 5), open(f'{dst}/{name}.json', 'w'), separators=(',', ':'))
+    json.dump(trim(d, KEEP), open(f'{dst}/{name}.json', 'w'), separators=(',', ':'))
     print(name, os.path.getsize(f'{dst}/{name}.json'))

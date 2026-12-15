@@ -47,6 +47,35 @@ pub fn page(v: &Value) -> Page {
     let mut sections = Vec::new();
     walk(v, &mut sections, None);
     sections.retain(|s: &Section| !s.items.is_empty());
+    // Search results (2026) come as one untitled `itemSectionRenderer` per item: one list, not
+    // dozens of one-item sections.
+    let mut merged: Vec<Section> = Vec::with_capacity(sections.len());
+    for s in sections {
+        match merged.last_mut() {
+            Some(last) if last.title.is_empty() && s.title.is_empty() => last.items.extend(s.items),
+            _ => merged.push(s),
+        }
+    }
+    let mut sections = merged;
+    // The top result's songs don't repeat its artist ("Song • 2:20"): it is the card's.
+    for s in sections.iter_mut().filter(|s| s.title == "Top result") {
+        let artist = s.items.iter().find_map(|i| match i {
+            Item::Card(c) if c.kind == Kind::Artist => Some(Link {
+                name: c.title.clone(),
+                id: Some(c.browse_id.clone()),
+            }),
+            _ => None,
+        });
+        if let Some(a) = artist {
+            for i in s.items.iter_mut() {
+                if let Item::Song(song) = i {
+                    if song.artists.is_empty() {
+                        song.artists.push(a.clone());
+                    }
+                }
+            }
+        }
+    }
     Page {
         header: header(v),
         sections,
@@ -63,8 +92,14 @@ fn walk(v: &Value, out: &mut Vec<Section>, cur: Option<usize>) {
                     continue;
                 }
                 if SHELVES.contains(&k) {
+                    // The card shelf's own title is the top result's name.
+                    let title = if k == "musicCardShelfRenderer" {
+                        "Top result".to_string()
+                    } else {
+                        shelf_title(child)
+                    };
                     out.push(Section {
-                        title: shelf_title(child),
+                        title,
                         items: Vec::new(),
                     });
                     let idx = out.len() - 1;
@@ -299,6 +334,15 @@ fn list_item(v: &Value) -> Option<Item> {
             thumb: thumb(v),
         }));
     }
+    // Podcast episodes are not music: leave them out.
+    if cols
+        .get(1)
+        .and_then(|c| c.pointer("/runs/0/text"))
+        .and_then(Value::as_str)
+        == Some("Episode")
+    {
+        return None;
+    }
     let video_id = v
         .pointer("/playlistItemData/videoId")
         .or_else(|| cols.first().and_then(|c| c.pointer("/runs/0/navigationEndpoint/watchEndpoint/videoId")))
@@ -478,6 +522,30 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn live_flat_search_is_one_list_after_the_top_result() {
+        // December 2026: one untitled itemSectionRenderer per result (the "bones" search).
+        let p = page(&fixture("search_bones"));
+        let titles: Vec<&str> = p.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Top result", ""], "not one section per item");
+        assert!(p.sections[1].items.len() >= 20);
+        assert!(
+            p.songs().all(|s| !s.title.contains("Interview with")),
+            "podcast episodes are left out"
+        );
+        assert!(p.cards().any(|c| c.kind == Kind::Playlist));
+        // The top result's songs get its artist.
+        let top_songs: Vec<_> = p.sections[0]
+            .items
+            .iter()
+            .filter_map(|i| if let Item::Song(s) = i { Some(s) } else { None })
+            .collect();
+        assert!(
+            !top_songs.is_empty() && top_songs.iter().all(|s| s.artist_line() == "Bones"),
+            "{top_songs:?}"
+        );
     }
 
     #[test]

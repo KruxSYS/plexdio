@@ -117,7 +117,7 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
         if let Some(view) = ready(ui, ctx, p.pages, &key) {
             ui.label(RichText::new(format!("Results for “{q}”")).color(theme::TEXT_DIM));
             ui.add_space(4.0);
-            shelves(ui, ctx, view, "ytm-search", true);
+            shelves(ui, ctx, &search_groups(view), "ytm-search", true);
         }
         return;
     }
@@ -371,6 +371,82 @@ fn open_entry(ctx: &mut ViewCtx, e: Entry, songs: &[Id]) {
 
 /// A page of shelves. Home shows every shelf as a row of cards; search shows songs as a track
 /// list and the rest as card rows.
+/// Search results in Plexdio's order. YouTube returns one ranked, untitled list mixing songs,
+/// videos, albums, artists and playlists; here they are the top result, then all songs as one
+/// list, then albums, artists and playlists, each in YouTube's order.
+pub fn search_groups(view: &PageView) -> PageView {
+    use crate::ytm::catalog::SectionView;
+    let (mut top, mut songs, mut albums, mut artists, mut playlists) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for s in &view.sections {
+        let is_top = s.title == "Top result";
+        for e in &s.entries {
+            let list = match e {
+                Entry::Song(_) => &mut songs,
+                _ if is_top => &mut top,
+                Entry::Album(_) => &mut albums,
+                Entry::Artist(_) => &mut artists,
+                Entry::Playlist(_) => &mut playlists,
+            };
+            if !list.contains(e) {
+                list.push(*e);
+            }
+        }
+    }
+    let sections = [
+        ("Top result", top),
+        ("Songs", songs),
+        ("Albums", albums),
+        ("Artists", artists),
+        ("Playlists", playlists),
+    ]
+    .into_iter()
+    .filter(|(_, e)| !e.is_empty())
+    .map(|(t, entries)| SectionView {
+        title: t.to_string(),
+        entries,
+    })
+    .collect();
+    PageView {
+        sections,
+        continuation: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_results_are_grouped_by_kind() {
+        let path = format!(
+            "{}/tests/fixtures/ytm/search_bones.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let page = crate::ytm::parse::page(&v);
+        let mut cat = crate::ytm::catalog::ExtCatalog::default();
+        let grouped = search_groups(&cat.ingest("search:bones", &page));
+        let titles: Vec<&str> = grouped.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles.first(), Some(&"Top result"));
+        assert!(
+            titles.contains(&"Songs") && titles.contains(&"Playlists"),
+            "{titles:?}"
+        );
+        for s in &grouped.sections {
+            match s.title.as_str() {
+                "Songs" => assert!(
+                    s.entries.len() >= 10 && s.entries.iter().all(|e| matches!(e, Entry::Song(_)))
+                ),
+                "Playlists" => assert!(s.entries.iter().all(|e| matches!(e, Entry::Playlist(_)))),
+                "Albums" => assert!(s.entries.iter().all(|e| matches!(e, Entry::Album(_)))),
+                "Artists" => assert!(s.entries.iter().all(|e| matches!(e, Entry::Artist(_)))),
+                _ => {}
+            }
+        }
+    }
+}
+
 fn shelves(ui: &mut egui::Ui, ctx: &mut ViewCtx, view: &PageView, salt: &str, songs_as_list: bool) {
     let lib = ctx.lib;
     if view.sections.iter().all(|s| s.entries.is_empty()) {
@@ -393,7 +469,7 @@ fn shelves(ui: &mut egui::Ui, ctx: &mut ViewCtx, view: &PageView, salt: &str, so
                     ui.add_space(6.0);
                 }
                 if songs_as_list && songs.len() == s.entries.len() {
-                    let rows = songs.len().min(8);
+                    let rows = songs.len().min(20);
                     track_list(
                         ui,
                         ctx,
