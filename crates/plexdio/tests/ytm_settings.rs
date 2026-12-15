@@ -330,3 +330,37 @@ fn paste_sign_in_stores_the_cookie_and_sign_out_deletes_it() {
     h.run_for(0.5);
     assert_no_secrets();
 }
+
+#[test]
+fn stream_quality_persists_and_picks_the_itag() {
+    use plexdio::ytm::stream::{self, YtQuality};
+    let _g = serial();
+    let mock = mock();
+    // Chosen in Settings and saved...
+    let h = open(Config::default(), "quality", &mock);
+    assert_eq!(stream::quality(), YtQuality::High, "High by default");
+    let mut c = h.app.config.clone();
+    c.ytm_quality = YtQuality::Low;
+    c.save().unwrap();
+    drop(h);
+    // ...then a restart: the saved setting is applied before anything streams.
+    let loaded = Config::load();
+    assert_eq!(loaded.ytm_quality, YtQuality::Low);
+    let h = open(loaded, "quality2", &mock);
+    assert_eq!(stream::quality(), YtQuality::Low);
+    let client = plexdio::ytm::client::YtClient::new(
+        plexdio::ytm::client::Endpoints::single(&mock.url),
+        None,
+    );
+    let r = stream::resolve(&client, "ytMockSong1").unwrap();
+    assert!(r.url.contains("itag=139"), "{}", r.url);
+    assert!(LOGGED
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("ytMockSong1 resolved via") && l.contains("itag 139, quality Low")));
+    stream::set_quality(YtQuality::High);
+    assert!(stream::resolve(&client, "ytMockSong1").unwrap().url.contains("itag=140"));
+    drop(h);
+    assert_no_secrets();
+}
