@@ -3735,7 +3735,7 @@ impl PlexdioApp {
             ui.horizontal_top(|ui| {
                 // The message wraps in the width left of the actions, so a long error stays
                 // readable and the close button stays on screen.
-                let ytm_expired = text == ytm::EXPIRED_TEXT;
+                let ytm_expired = ytm::is_expired_banner(&text);
                 // Room for the close button (a full touch target in the touch layout) and a link.
                 let close = if self.is_touch() { super::layout::MIN_TARGET + 8.0 } else { 32.0 };
                 let actions = if self.offline || ytm_expired { close + 88.0 } else { close };

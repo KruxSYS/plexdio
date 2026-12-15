@@ -108,15 +108,42 @@ const KEEP: &[&str] = &["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
 /// Merge `Set-Cookie` response headers into a `Cookie` request value, as a browser's jar would:
 /// a cookie is replaced by name, a deleted or expired one (`Max-Age<=0`, an `Expires` in the past,
 /// an empty value) is dropped, except the SAPISID ones. Google rotates `__Secure-*PSIDTS`, SIDCC
-/// and friends this way. `Some(new)` only when the cookie changed.
+/// and friends this way. `Some(new)` only when the cookie changed. Every cookie is taken (see
+/// [`merge`] for the domain-checked version the client uses).
 pub fn merge_set_cookie(cookie: &str, set_cookies: &[&str]) -> Option<String> {
+    merge(cookie, set_cookies, true).map(|m| m.cookie)
+}
+
+/// A changed cookie and the names that changed (added, replaced or dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merged {
+    pub cookie: String,
+    pub changed: Vec<String>,
+}
+
+/// May a `Set-Cookie` with this `Domain` attribute (`None`: host-only) join the youtube.com jar?
+/// Host-only cookies count only when the answer came from a youtube.com host (`host_ok`).
+pub fn domain_ok(domain: Option<&str>, host_ok: bool) -> bool {
+    match domain {
+        None => host_ok,
+        Some(d) => {
+            let d = d.trim().trim_start_matches('.').to_ascii_lowercase();
+            d == "youtube.com" || d.ends_with(".youtube.com")
+        }
+    }
+}
+
+/// [`merge_set_cookie`] with the jar rules the client needs: cookies for other domains (a
+/// `.google.com` cookie on a redirect hop) are ignored, host-only ones only count when `host_ok`,
+/// and a name the pasted cookie holds twice is replaced everywhere (the duplicates go).
+pub fn merge(cookie: &str, set_cookies: &[&str], host_ok: bool) -> Option<Merged> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let mut jar: Vec<(String, String)> = cookie
         .split(';')
         .filter_map(|kv| kv.trim().split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
         .filter(|(k, _)| !k.is_empty())
         .collect();
-    let mut changed = false;
+    let mut changed: Vec<String> = Vec::new();
     for sc in set_cookies {
         let mut parts = sc.split(';');
         let Some((name, value)) = parts.next().and_then(|p| p.trim().split_once('=')) else {
@@ -127,33 +154,69 @@ pub fn merge_set_cookie(cookie: &str, set_cookies: &[&str]) -> Option<String> {
             continue;
         }
         let mut gone = value.is_empty();
+        let mut domain = None;
         for attr in parts {
             let (k, v) = attr.trim().split_once('=').unwrap_or((attr.trim(), ""));
             if k.eq_ignore_ascii_case("max-age") {
                 gone |= v.trim().parse::<i64>().is_ok_and(|a| a <= 0);
             } else if k.eq_ignore_ascii_case("expires") {
                 gone |= http_date(v).is_some_and(|t| t <= now);
+            } else if k.eq_ignore_ascii_case("domain") {
+                domain = Some(v);
             }
         }
-        let pos = jar.iter().position(|(k, _)| k == name);
-        match (gone, pos) {
-            (true, Some(i)) if !KEEP.contains(&name) => {
-                jar.remove(i);
-                changed = true;
+        if !domain_ok(domain, host_ok) {
+            continue;
+        }
+        let before = jar.len();
+        let first = jar.iter().position(|(k, _)| k == name);
+        let mut did = false;
+        if gone {
+            if first.is_some() && !KEEP.contains(&name) {
+                jar.retain(|(k, _)| k != name);
+                did = true;
             }
-            (true, _) => {}
-            (false, Some(i)) if jar[i].1 != value => {
+        } else if let Some(i) = first {
+            if jar[i].1 != value {
                 jar[i].1 = value.to_string();
-                changed = true;
+                did = true;
             }
-            (false, Some(_)) => {}
-            (false, None) => {
-                jar.push((name.to_string(), value.to_string()));
-                changed = true;
-            }
+            // Duplicates of the name (host-only and domain copies in a paste): keep only one.
+            let mut seen = false;
+            jar.retain(|(k, _)| k != name || !std::mem::replace(&mut seen, true));
+            did |= jar.len() != before;
+        } else {
+            jar.push((name.to_string(), value.to_string()));
+            did = true;
+        }
+        if did && !changed.iter().any(|c| c == name) {
+            changed.push(name.to_string());
         }
     }
-    changed.then(|| jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+    (!changed.is_empty()).then(|| Merged {
+        cookie: jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "),
+        changed,
+    })
+}
+
+/// A cookie name as it may appear in a log: the `__Secure-`/`__Host-` prefix goes, so logs never
+/// carry the full names secret scans look for. Names only, never values.
+pub fn log_name(name: &str) -> &str {
+    name.strip_prefix("__Secure-").or_else(|| name.strip_prefix("__Host-")).unwrap_or(name)
+}
+
+/// Cookie names for a log line ("3PSIDTS, SIDCC", or "nothing").
+pub fn log_names(names: &[String]) -> String {
+    if names.is_empty() {
+        return "nothing".into();
+    }
+    names.iter().map(|n| log_name(n)).collect::<Vec<_>>().join(", ")
+}
+
+/// Size of a cookie for a log line: bytes and number of cookies (no names, no values).
+pub fn size_note(cookie: &str) -> String {
+    let n = cookie.split(';').filter(|kv| kv.contains('=')).count();
+    format!("{} bytes, {n} cookies", cookie.len())
 }
 
 /// Seconds since the epoch of an HTTP date (`Thu, 01 Jan 1970 00:00:01 GMT`, also with dashes).
@@ -235,6 +298,43 @@ mod tests {
         // A future expiry is a normal update.
         let m2 = merge_set_cookie(&m, &["SID=b; Expires=Fri, 31 Dec 2100 23:59:59 GMT"]).unwrap();
         assert!(m2.starts_with("SID=b;"));
+    }
+
+    #[test]
+    fn set_cookie_for_other_domains_is_ignored() {
+        let c = "SID=a; SAPISID=s1; __Secure-3PSIDTS=old";
+        // A google.com cookie of the same name never lands in the youtube.com jar.
+        assert_eq!(merge(c, &["__Secure-3PSIDTS=g; Domain=.google.com; Path=/"], true), None);
+        // youtube.com and its subdomains are fine, with or without the leading dot.
+        let m = merge(c, &["__Secure-3PSIDTS=y; Domain=.youtube.com", "SIDCC=z; Domain=music.youtube.com"], true).unwrap();
+        assert_eq!(m.cookie, "SID=a; SAPISID=s1; __Secure-3PSIDTS=y; SIDCC=z");
+        assert_eq!(m.changed, ["__Secure-3PSIDTS", "SIDCC"]);
+        // Host-only cookies count only from a youtube.com host.
+        assert_eq!(merge(c, &["YSC=x; Path=/"], false), None);
+        assert!(merge(c, &["YSC=x; Path=/"], true).is_some());
+        assert!(domain_ok(Some("YouTube.com"), false));
+        assert!(!domain_ok(Some("notyoutube.com"), true));
+    }
+
+    #[test]
+    fn duplicate_names_are_replaced_everywhere() {
+        let c = "PREF=a; SID=s; SAPISID=p; PREF=b; __Secure-3PSIDTS=t1; __Secure-3PSIDTS=t0";
+        let m = merge(c, &["__Secure-3PSIDTS=t2; Domain=.youtube.com"], true).unwrap();
+        assert_eq!(m.cookie, "PREF=a; SID=s; SAPISID=p; PREF=b; __Secure-3PSIDTS=t2");
+        // Same value as the first copy: still a change, the stale duplicate goes.
+        let m = merge("X=1; X=2; SAPISID=p", &["X=1"], true).unwrap();
+        assert_eq!(m.cookie, "X=1; SAPISID=p");
+        // Deleting drops every copy.
+        let m = merge("X=1; X=2; SAPISID=p", &["X=; Max-Age=0"], true).unwrap();
+        assert_eq!(m.cookie, "SAPISID=p");
+    }
+
+    #[test]
+    fn log_names_drop_the_secure_prefix() {
+        let names = vec!["__Secure-3PSIDTS".to_string(), "SIDCC".into(), "__Host-X".into()];
+        assert_eq!(log_names(&names), "3PSIDTS, SIDCC, X");
+        assert_eq!(log_names(&[]), "nothing");
+        assert_eq!(size_note("A=1; B=22"), "9 bytes, 2 cookies");
     }
 
     #[test]

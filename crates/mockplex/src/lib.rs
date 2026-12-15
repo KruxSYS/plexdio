@@ -209,7 +209,9 @@ impl MockServer {
             None => Library::fixture(),
         };
         let faults = config.faults.clone();
-        let ytm = config.ytm.clone();
+        let mut ytm = config.ytm.clone();
+        // Generation 0 of the session (the pasted cookie) is issued when the mock starts.
+        ytm.ensure_first();
         let state = Arc::new(Mutex::new(State {
             faults,
             ytm,
@@ -272,6 +274,11 @@ impl MockServer {
     /// Read or change the YouTube Music mock's failure injection and counters.
     pub fn with_ytm<R>(&self, f: impl FnOnce(&mut ytm::YtFaults) -> R) -> R {
         f(&mut self.state.lock().unwrap().ytm)
+    }
+
+    /// The user's browser rotated the YouTube session (TTL model): the app's copy is superseded.
+    pub fn ytm_rotate_elsewhere(&self) {
+        self.with_ytm(|y| y.rotate_elsewhere());
     }
 
     /// Read or change the failure injection.
@@ -377,7 +384,7 @@ fn handle(mut req: Request, state: &Arc<Mutex<State>>) {
         }
         st.requests.push(LoggedRequest { method: method.to_string(), path: path.clone(), query: query.clone() });
     }
-    if path.starts_with("/youtubei/") || path.starts_with("/ytm/") || path == "/RotateCookies" {
+    if path.starts_with("/youtubei/") || path.starts_with("/ytm/") || path.starts_with("/RotateCookies") {
         let mut body = Vec::new();
         let _ = req.as_reader().take(1 << 20).read_to_end(&mut body);
         let headers: HashMap<String, String> =

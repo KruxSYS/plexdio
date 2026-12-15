@@ -20,6 +20,7 @@ use mockplex::{MockConfig, MockServer};
 fn main() {
     let mut cfg = MockConfig { port: 32500, verbose: true, ..Default::default() };
     let mut releases: Option<std::path::PathBuf> = None;
+    let mut rotate_elsewhere: Option<std::time::Duration> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -44,6 +45,19 @@ fn main() {
             "--sticky-transcode-sessions" => cfg.faults.sticky_sessions = true,
             "--strict-sessions" => cfg.faults.strict_sessions = true,
             "--ytm-expired" => cfg.ytm.expired = true,
+            "--ytm-psidts-ttl" => {
+                let s: u64 = args.next().and_then(|v| v.parse().ok()).expect("--ytm-psidts-ttl SECS");
+                cfg.ytm.psidts_ttl = Some(std::time::Duration::from_secs(s));
+            }
+            "--ytm-psidts-grace" => {
+                let s: u64 = args.next().and_then(|v| v.parse().ok()).expect("--ytm-psidts-grace SECS");
+                cfg.ytm.psidts_grace = Some(std::time::Duration::from_secs(s));
+            }
+            "--ytm-rotate-redirect" => cfg.ytm.rotate_redirect = true,
+            "--ytm-rotate-elsewhere-every" => {
+                let s: u64 = args.next().and_then(|v| v.parse().ok()).expect("--ytm-rotate-elsewhere-every SECS");
+                rotate_elsewhere = Some(std::time::Duration::from_secs(s));
+            }
             "--ytm-bad-video" => {
                 cfg.ytm.bad_videos.insert(args.next().expect("--ytm-bad-video ID"));
             }
@@ -55,7 +69,7 @@ fn main() {
             }
             "--releases" => releases = Some(args.next().expect("--releases DIR").into()),
             "-h" | "--help" => {
-                println!("mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic] [--manual-approve] [--quiet] [--bad-part ID[:KIND]] [--bad-transcode ID[:KIND]] [--sticky-transcode-sessions] [--strict-sessions] [--ytm-expired] [--ytm-bad-video ID] [--ytm-no-140 ID] [--ytm-dead-client NAME] | --releases DIR [--port N] [--bind ADDR]");
+                println!("mockplex [--port N] [--bind ADDR] [--advertise HOST] [--synthetic N] [--no-sonic] [--manual-approve] [--quiet] [--bad-part ID[:KIND]] [--bad-transcode ID[:KIND]] [--sticky-transcode-sessions] [--strict-sessions] [--ytm-expired] [--ytm-psidts-ttl SECS] [--ytm-psidts-grace SECS] [--ytm-rotate-redirect] [--ytm-rotate-elsewhere-every SECS] [--ytm-bad-video ID] [--ytm-no-140 ID] [--ytm-dead-client NAME] | --releases DIR [--port N] [--bind ADDR]");
                 return;
             }
             other => {
@@ -74,7 +88,18 @@ fn main() {
     }
     let server = MockServer::start(cfg).expect("failed to start mock server");
     println!("mockplex listening on {}  (user token: {}, server token: {})", server.url, mockplex::USER_TOKEN, mockplex::SERVER_TOKEN);
-    println!("mock YouTube Music: --ytm-url {}  (cookie: {})", server.url, mockplex::ytm::COOKIE);
+    // The cookie is not printed: logs of mock runs must stay free of cookie values.
+    println!("mock YouTube Music: --ytm-url {}  (cookie: mockplex::ytm::COOKIE)", server.url);
+    if let Some(ttl) = server.with_ytm(|y| y.psidts_ttl) {
+        println!("mock YouTube Music session: 3PSIDTS lives {} s unless rotated", ttl.as_secs());
+    }
+    if let Some(every) = rotate_elsewhere {
+        loop {
+            std::thread::sleep(every);
+            server.ytm_rotate_elsewhere();
+            println!("mock YouTube Music: the browser rotated the session elsewhere");
+        }
+    }
     loop {
         std::thread::park();
     }
