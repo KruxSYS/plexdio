@@ -199,7 +199,7 @@ impl PlexdioApp {
         let items = self.nav_entries(true);
         let area = ui.max_rect();
         let n = items.len() as f32;
-        let cat = route_category(&self.route);
+        let cat = self.nav_highlight();
         let mut go = None;
         for (i, (target, icon, label)) in items.into_iter().enumerate() {
             let rect = if rail {
@@ -230,19 +230,7 @@ impl PlexdioApp {
             }
         }
         if let Some(r) = go {
-            // Like the sidebar: a fresh history, the library tab kept.
-            let r = match (&r, &self.route) {
-                (Route::Library(_), Route::Library(t)) => Route::Library(*t),
-                (Route::YouTube(_), Route::YouTube(t)) => Route::YouTube(*t),
-                _ => r,
-            };
-            self.history.clear();
-            self.selection.clear();
-            self.touch.view = TouchView::default();
-            self.route = r;
-            if self.route == Route::Search {
-                self.search.focus = true;
-            }
+            self.select_tab(r);
         }
     }
 

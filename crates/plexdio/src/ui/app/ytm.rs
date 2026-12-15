@@ -269,6 +269,7 @@ impl PlexdioApp {
         if on_yt(&self.route) {
             self.route = Route::Home;
         }
+        self.drop_yt_tab_saves();
         if let Some(lib) = self.library.as_mut() {
             lib.ext.clear();
             self.library_ver += 1;

@@ -370,3 +370,59 @@ fn stream_quality_persists_and_picks_the_itag() {
     drop(h);
     assert_no_secrets();
 }
+
+#[test]
+fn tabs_keep_their_place_and_a_second_click_goes_back_to_the_root() {
+    use plexdio::ui::views::common::{LibTab, YtTab};
+    let _g = serial();
+    let mock = mock();
+    let mut h = open(Config::default(), "tabs", &mock);
+    let (album, artist) = {
+        let lib = h.app.library.as_ref().unwrap();
+        (lib.albums[0].id, lib.artists[0].id)
+    };
+    // Home → an album.
+    h.app.select_tab(Route::Home);
+    h.app.navigate(Route::Album(album));
+    h.run_for(0.2);
+    // Library → Artists sub-tab → an artist.
+    h.app.select_tab(Route::Library(LibTab::Albums));
+    assert_eq!(h.app.route, Route::Library(LibTab::Albums));
+    assert!(h.app.history.is_empty(), "a tab never selected starts at its root");
+    h.app.navigate(Route::Library(LibTab::Artists));
+    h.app.navigate(Route::Artist(artist));
+    h.run_for(0.2);
+    // Back to Home: the album is still open, with its back history.
+    h.app.select_tab(Route::Home);
+    assert_eq!(h.app.route, Route::Album(album));
+    assert_eq!(h.app.history, vec![Route::Home]);
+    assert_eq!(h.app.tab, 0, "the album stays in the Home tab");
+    // And Library is where it was left.
+    h.app.select_tab(Route::Library(LibTab::Albums));
+    assert_eq!(h.app.route, Route::Artist(artist));
+    // Clicking the active tab again: its root, on the sub-tab last shown.
+    h.app.select_tab(Route::Library(LibTab::Albums));
+    assert_eq!(h.app.route, Route::Library(LibTab::Artists));
+    assert!(h.app.history.is_empty());
+    h.app.select_tab(Route::Home);
+    h.app.select_tab(Route::Home);
+    assert_eq!(h.app.route, Route::Home);
+    // A link to another tab's root switches tabs (Settings from the update banner).
+    h.app.navigate(Route::Settings);
+    assert_eq!(h.app.tab, 4);
+    // The YouTube tab keeps its place too, and turning YouTube Music off forgets it.
+    let store = Arc::new(MemoryStore::default());
+    store.set(mock_ytm::COOKIE).unwrap();
+    h.app.ytm.store = store;
+    h.app.set_ytm_enabled(true);
+    h.app.select_tab(Route::YouTube(YtTab::Home));
+    h.app.navigate(Route::YouTube(YtTab::Albums));
+    h.app.select_tab(Route::Home);
+    h.app.select_tab(Route::YouTube(YtTab::Home));
+    assert_eq!(h.app.route, Route::YouTube(YtTab::Albums));
+    h.app.select_tab(Route::Settings);
+    h.app.set_ytm_enabled(false);
+    h.app.select_tab(Route::Home);
+    assert_eq!(h.app.tab, 0);
+    assert_no_secrets();
+}

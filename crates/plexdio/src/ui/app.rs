@@ -297,6 +297,11 @@ pub struct PlexdioApp {
     pub opts: LaunchOptions,
     pub route: Route,
     pub history: Vec<Route>,
+    /// The top-level tab shown (a [`route_category`]: Home 0, Search 1, Library 2, Playlists 3,
+    /// Settings 4, YouTube Music 6). Pages opened from a tab stay in it.
+    pub tab: u8,
+    /// The page and back history each other tab was left on, restored when it is selected again.
+    tab_saves: std::collections::HashMap<u8, (Route, Vec<Route>)>,
     pub browse: BrowseState,
     pub search: SearchState,
     pub art: ArtCache,
@@ -493,6 +498,8 @@ impl PlexdioApp {
             opts,
             route: Route::Home,
             history: Vec::new(),
+            tab: 0,
+            tab_saves: std::collections::HashMap::new(),
             browse: BrowseState::with_prefs(library_prefs),
             search: SearchState::default(),
             art: {
@@ -740,6 +747,8 @@ impl PlexdioApp {
         self.screen = Screen::Main;
         self.route = Route::Home;
         self.history.clear();
+        self.tab = 0;
+        self.tab_saves.clear();
         self.art.set_offline(false);
         self.art.svc.set_server(Some((server_id.to_string(), PmsClient::new(self.http.clone(), conn.clone()))));
         if !same || self.library.is_none() {
@@ -1536,15 +1545,11 @@ impl PlexdioApp {
             });
         }
         ui.add_space(8.0);
-        let cat = route_category(&self.route);
+        let cat = self.nav_highlight();
         let mut go = None;
         for (target, icon, label) in self.nav_entries(false) {
             if nav_button(ui, route_category(&target) == cat, icon, label) {
-                go = Some(match (&target, &self.route) {
-                    // Back to the YouTube sub-tab last shown.
-                    (Route::YouTube(_), Route::YouTube(t)) => Route::YouTube(*t),
-                    _ => target,
-                });
+                go = Some(target);
             }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -1564,16 +1569,73 @@ impl PlexdioApp {
             }
         });
         if let Some(r) = go {
-            // Sidebar navigation starts a fresh history (keeps the library tab if already there).
-            let r = match (&r, &self.route) {
-                (Route::Library(_), Route::Library(t)) => Route::Library(*t),
-                _ => r,
-            };
-            self.history.clear();
-            self.route = r;
-            if self.route == Route::Search {
-                self.search.focus = true;
+            self.select_tab(r);
+        }
+    }
+
+    /// The tab the navigation highlights: the current one, or none on Now playing and radio.
+    pub(super) fn nav_highlight(&self) -> u8 {
+        match self.route {
+            Route::NowPlaying | Route::Radio => 5,
+            _ => self.tab,
+        }
+    }
+
+    /// A sidebar or tab-bar click. Another tab: leave this one where it is and go back to where
+    /// that one was left (its page, back history and, through the page's id, scroll position).
+    /// The current tab again: back to its root (the Library and YouTube sub-tab last shown).
+    pub fn select_tab(&mut self, target: Route) {
+        let t = route_category(&target);
+        self.selection.clear();
+        self.touch.view = super::views::common::TouchView::default();
+        self.touch.sheet = false;
+        self.np.fullscreen = false;
+        let restored = if t == self.tab {
+            None
+        } else {
+            let left = (self.route.clone(), std::mem::take(&mut self.history));
+            self.tab_saves.insert(self.tab, left);
+            self.tab = t;
+            self.tab_saves.remove(&t)
+        };
+        match restored {
+            Some((route, history)) => {
+                self.route = route;
+                self.history = history;
             }
+            None => {
+                // The sub-tab last shown in this tab's pages, if any.
+                let mut pages = self.history.iter().chain(std::iter::once(&self.route)).rev();
+                let root = match target {
+                    Route::Library(_) => pages
+                        .find_map(|r| match r {
+                            Route::Library(s) => Some(Route::Library(*s)),
+                            _ => None,
+                        })
+                        .unwrap_or(target),
+                    Route::YouTube(_) => pages
+                        .find_map(|r| match r {
+                            Route::YouTube(s) => Some(Route::YouTube(*s)),
+                            _ => None,
+                        })
+                        .unwrap_or(target),
+                    _ => target,
+                };
+                self.history.clear();
+                self.route = root;
+            }
+        }
+        if self.route == Route::Search {
+            self.search.focus = true;
+        }
+    }
+
+    /// Forget the saved place of every tab that shows a YouTube page (YouTube Music turned off).
+    pub(super) fn drop_yt_tab_saves(&mut self) {
+        let on_yt = |r: &Route| matches!(r, Route::YouTube(_)) || ytm::yt_detail(r).is_some();
+        self.tab_saves.retain(|_, (r, h)| !on_yt(r) && !h.iter().any(on_yt));
+        if self.tab == 6 {
+            self.tab = 0;
         }
     }
 
@@ -1599,6 +1661,12 @@ impl PlexdioApp {
     pub fn navigate(&mut self, r: Route) {
         // YouTube pages only exist while YouTube Music is on.
         if (matches!(r, Route::YouTube(_)) || ytm::yt_detail(&r).is_some()) && !self.ytm.enabled() {
+            return;
+        }
+        // A link to another tab's root (e.g. Settings from the update banner) switches tabs.
+        let root = matches!(r, Route::Home | Route::Search | Route::Library(_) | Route::Playlists | Route::Settings | Route::YouTube(_));
+        if root && route_category(&r) != self.tab {
+            self.select_tab(r);
             return;
         }
         if r != Route::NowPlaying {
