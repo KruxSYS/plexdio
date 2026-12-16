@@ -64,12 +64,16 @@ pub struct ResolvedStream {
     pub user_agent: String,
     /// Length from the stream's format (`approxDurationMs`, or size / bitrate), when known.
     pub duration_ms: Option<u64>,
+    /// Which client resolved it (for [`StreamResolver::refused`]).
+    pub via: String,
 }
 
 /// Turns a YouTube video id into a stream URL (see `ytm::stream`). Set on the cache by the app
 /// while YouTube Music is turned on.
 pub trait StreamResolver: Send + Sync {
     fn resolve(&self, video_id: &str) -> Result<ResolvedStream, String>;
+    /// A URL from client `via` was refused mid-download: prefer the other clients for a while.
+    fn refused(&self, _via: &str) {}
 }
 
 #[derive(Default)]
@@ -89,7 +93,7 @@ enum Fetch {
     Plain(String),
     /// Bounded byte ranges of [`crate::ytm::stream::CHUNK`] (YouTube throttles one long request
     /// to about twice real time). A 403 means the URL expired: it is resolved again once.
-    Chunked { url: String, user_agent: String, video_id: String, resolver: Arc<dyn StreamResolver> },
+    Chunked { url: String, user_agent: String, via: String, video_id: String, resolver: Arc<dyn StreamResolver> },
 }
 
 /// Why a downloaded body is clearly not audio, judging by its first bytes: empty, or a text
@@ -760,7 +764,7 @@ impl AudioCache {
                 if let (Some(d), Ok(mut m)) = (r.duration_ms, self.shared.durations.lock()) {
                     m.insert(video_id.clone(), d);
                 }
-                let fetch = Fetch::Chunked { url: r.url, user_agent: r.user_agent, video_id: video_id.clone(), resolver };
+                let fetch = Fetch::Chunked { url: r.url, user_agent: r.user_agent, via: r.via, video_id: video_id.clone(), resolver };
                 self.open_streaming(http, fetch, key, path).map(|s| (s, Origin::Stream))
             }
         }
@@ -886,8 +890,8 @@ impl AudioCache {
                 }
                 let result = match fetch {
                     Fetch::Plain(_) => download(&http, &url, &thread_dl),
-                    Fetch::Chunked { url, user_agent, video_id, resolver } => {
-                        let mut yt = YtFetch { url, user_agent, video_id, resolver, reresolved: false, chunk: crate::ytm::stream::CHUNK };
+                    Fetch::Chunked { url, user_agent, via, video_id, resolver } => {
+                        let mut yt = YtFetch { url, user_agent, via, video_id, resolver, reresolves: 0, chunk: crate::ytm::stream::CHUNK };
                         with_retries(&thread_dl, |off| yt.download_from(&thread_dl, off))
                     }
                 };
@@ -1108,10 +1112,12 @@ fn content_range_total(v: &str) -> Option<u64> {
 struct YtFetch {
     url: String,
     user_agent: String,
+    /// The client that resolved `url`.
+    via: String,
     video_id: String,
     resolver: Arc<dyn StreamResolver>,
-    /// The URL was already resolved again once after a 403.
-    reresolved: bool,
+    /// How often the URL was resolved again after a 403.
+    reresolves: u32,
     /// Bytes per range request.
     chunk: u64,
 }
@@ -1135,13 +1141,18 @@ impl YtFetch {
             let status = resp.status().as_u16();
             match status {
                 206 => {}
-                // Expired or refused URL: resolve the song again, once.
-                403 | 410 if !self.reresolved => {
-                    self.reresolved = true;
-                    log::info!("youtube stream URL for {} refused (HTTP {status}); resolving again", self.video_id);
+                // Expired or refused URL: resolve the song again, the refusing client going last
+                // (the file is the same from every client, so the download goes on from `offset`).
+                403 | 410 if self.reresolves < 2 => {
+                    self.reresolves += 1;
+                    log::info!("youtube stream URL for {} via {} refused (HTTP {status}) at byte {offset}; resolving again", self.video_id, self.via);
+                    if status == 403 {
+                        self.resolver.refused(&self.via);
+                    }
                     let r = self.resolver.resolve(&self.video_id).map_err(DownloadError::fatal)?;
                     self.url = r.url;
                     self.user_agent = r.user_agent;
+                    self.via = r.via;
                     continue;
                 }
                 s if s == 429 || s >= 500 => return Err(DownloadError::retry(format!("youtube download: HTTP {s}"))),
@@ -1448,7 +1459,7 @@ mod tests {
 
     impl StreamResolver for FixedResolver {
         fn resolve(&self, _video_id: &str) -> Result<ResolvedStream, String> {
-            Ok(ResolvedStream { url: self.0.clone(), user_agent: "test".into(), duration_ms: None })
+            Ok(ResolvedStream { url: self.0.clone(), user_agent: "test".into(), duration_ms: None, via: "test".into() })
         }
     }
 
@@ -1459,7 +1470,7 @@ mod tests {
         let url = format!("{}/ytm/videoplayback/ytMockSong1?itag=140", mock.url);
         let dl = test_download(b"");
         dl.state.lock().unwrap().total = None;
-        let mut yt = YtFetch { url: url.clone(), user_agent: "test".into(), video_id: "ytMockSong1".into(), resolver: Arc::new(FixedResolver(url)), reresolved: false, chunk: 4096 };
+        let mut yt = YtFetch { url: url.clone(), user_agent: "test".into(), via: "test".into(), video_id: "ytMockSong1".into(), resolver: Arc::new(FixedResolver(url)), reresolves: 0, chunk: 4096 };
         with_retries(&dl, |off| yt.download_from(&dl, off)).unwrap();
         let st = dl.state.lock().unwrap();
         assert_eq!(st.total, Some(want.len() as u64), "the length came from Content-Range");

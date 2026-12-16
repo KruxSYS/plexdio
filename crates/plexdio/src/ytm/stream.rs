@@ -92,18 +92,11 @@ pub struct ClientDef {
     pub android_sdk: Option<u32>,
 }
 
-/// Tried in order. Values from yt-dlp 2026.12.12; all three returned itag 140 in the
-/// 2026-12-14 probe (`tools/ytm/probe.py`).
+/// Tried in order (a client whose URL was refused mid-download goes last for a while, see
+/// [`refused`]). Values from yt-dlp 2026.12.12. ANDROID_VR was dropped on 2026-12-16: its URLs
+/// now need a stream PO token and answer 403 after the first megabyte; IOS_PRODUCER went first
+/// because it served every song whole in that day's probe.
 pub static CLIENTS: &[ClientDef] = &[
-    ClientDef {
-        key: "visionos",
-        name: "VISIONOS",
-        id: 101,
-        version: "1.02",
-        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-        device: &[("deviceMake", "Apple"), ("deviceModel", "RealityDevice17,1"), ("osName", "visionOS"), ("osVersion", "26.5.23O471")],
-        android_sdk: None,
-    },
     ClientDef {
         key: "ios_producer",
         name: "IOS_PRODUCER",
@@ -114,15 +107,49 @@ pub static CLIENTS: &[ClientDef] = &[
         android_sdk: None,
     },
     ClientDef {
-        key: "android_vr",
-        name: "ANDROID_VR",
-        id: 28,
-        version: "1.65.10",
-        user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-        device: &[("deviceMake", "Oculus"), ("deviceModel", "Quest 3"), ("osName", "Android"), ("osVersion", "12L")],
-        android_sdk: Some(32),
+        key: "visionos",
+        name: "VISIONOS",
+        id: 101,
+        version: "1.02",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        device: &[("deviceMake", "Apple"), ("deviceModel", "RealityDevice17,1"), ("osName", "visionOS"), ("osVersion", "26.5.23O471")],
+        android_sdk: None,
     },
 ];
+
+/// How long a client whose stream URL was refused goes to the back of the order.
+const REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+static REFUSED: std::sync::Mutex<Vec<(&'static str, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A stream URL from client `key` was refused (HTTP 403) mid-download: try the others first for
+/// [`REFUSED_FOR`].
+pub fn refused(key: &str) {
+    let Some(c) = CLIENTS.iter().find(|c| c.key == key) else {
+        return;
+    };
+    if let Ok(mut r) = REFUSED.lock() {
+        r.retain(|(k, _)| *k != c.key);
+        r.push((c.key, std::time::Instant::now()));
+    }
+}
+
+/// [`CLIENTS`] in the order to try now: recently refused ones last.
+fn client_order() -> Vec<&'static ClientDef> {
+    let now = std::time::Instant::now();
+    let refused: Vec<&'static str> = REFUSED
+        .lock()
+        .map(|mut r| {
+            r.retain(|(_, t)| now.duration_since(*t) < REFUSED_FOR);
+            r.iter().map(|(k, _)| *k).collect()
+        })
+        .unwrap_or_default();
+    let mut order: Vec<&'static ClientDef> = CLIENTS.iter().collect();
+    // Stable: the table order holds within each group.
+    order.sort_by_key(|c| refused.contains(&c.key));
+    order
+}
 
 /// A resolved stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,7 +234,7 @@ pub fn format_duration(f: &Value, len: Option<u64>) -> Option<u64> {
 pub fn resolve(client: &YtClient, video_id: &str) -> Result<Resolved> {
     let q = quality();
     let mut last = YtError::Unplayable("no stream client configured".into());
-    for (round, c) in CLIENTS.iter().enumerate() {
+    for (round, c) in client_order().into_iter().enumerate() {
         match client.player(c, video_id).and_then(|v| pick(&v, q)) {
             Ok((url, length, itag, duration_ms)) => {
                 log::info!("youtube: {video_id} resolved via {} (itag {itag}, quality {q:?})", c.key);
@@ -250,8 +277,13 @@ impl crate::audio::source::StreamResolver for Resolver {
                 url: r.url,
                 user_agent: r.user_agent.to_string(),
                 duration_ms: r.duration_ms,
+                via: r.via.to_string(),
             })
             .map_err(|e| e.to_string())
+    }
+
+    fn refused(&self, via: &str) {
+        refused(via);
     }
 }
 
@@ -416,6 +448,16 @@ mod tests {
         set_quality(YtQuality::High);
         assert_eq!(quality(), YtQuality::High);
         assert!(YtQuality::Low.ytdlp_format().starts_with("139/"));
+    }
+
+    #[test]
+    fn a_refused_client_goes_last() {
+        assert_eq!(client_order()[0].key, CLIENTS[0].key);
+        refused(CLIENTS[0].key);
+        let order = client_order();
+        assert_eq!(order.len(), CLIENTS.len());
+        assert_eq!(order.last().unwrap().key, CLIENTS[0].key);
+        REFUSED.lock().unwrap().clear();
     }
 
     #[test]

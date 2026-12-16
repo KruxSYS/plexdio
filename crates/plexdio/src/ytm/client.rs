@@ -183,6 +183,9 @@ impl YtClient {
         if let Some(sdk) = client.android_sdk {
             c["androidSdkVersion"] = json!(sdk);
         }
+        // In the context too, not only the header: without it the stream URLs of music songs
+        // answer 403 after the first megabyte (December 2026).
+        c["visitorData"] = json!(visitor);
         let body = json!({
             "context": { "client": c },
             "videoId": video_id,
@@ -194,7 +197,7 @@ impl YtClient {
             ("User-Agent", client.user_agent.to_string()),
             ("X-YouTube-Client-Name", client.id.to_string()),
             ("X-YouTube-Client-Version", client.version.to_string()),
-            ("X-Goog-Visitor-Id", visitor),
+            ("X-Goog-Visitor-Id", visitor.clone()),
             ("Origin", "https://www.youtube.com".to_string()),
         ];
         self.post(

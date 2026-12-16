@@ -10,6 +10,20 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-16
+
+YouTube Music plays again after the first song. For Windows, Linux and Android.
+
+### Fixed
+
+- **YouTube Music stopped after one song** with "5 songs in a row could not be played … youtube
+  download: HTTP 403". YouTube changed its servers: song streams now answer 403 after the first
+  megabyte unless the request carries the visitor id in its body as well as in its header, and one of
+  the three stream clients (Android VR) now needs a token Plexdio can't make. The visitor id is sent
+  in both places, that client is gone, and a stream refused mid-song now switches to the other client
+  and carries on from where it stopped (the refusing client goes last for half an hour) instead of
+  asking the same one again.
+
 ## [0.5.0] - 2026-12-15
 
 YouTube Music without an account. For Windows, Linux and Android.
