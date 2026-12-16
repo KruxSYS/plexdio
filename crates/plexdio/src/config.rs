@@ -99,7 +99,13 @@ pub struct Config {
     pub ytm_enabled: bool,
     /// YouTube Music stream quality; applies from the next song that starts.
     pub ytm_quality: crate::ytm::stream::YtQuality,
+    /// YouTube Music songs played lately, newest first (at most [`YTM_RECENT_MAX`]): the tab's
+    /// "Recently played" and the seed of its suggestions when nothing YouTube is playing.
+    pub ytm_recent: Vec<crate::ytm::Song>,
 }
+
+/// Songs kept in [`Config::ytm_recent`].
+pub const YTM_RECENT_MAX: usize = 30;
 
 impl Default for Config {
     fn default() -> Self {
@@ -145,6 +151,7 @@ impl Default for Config {
             pending_update: None,
             ytm_enabled: false,
             ytm_quality: Default::default(),
+            ytm_recent: Vec::new(),
         }
     }
 }

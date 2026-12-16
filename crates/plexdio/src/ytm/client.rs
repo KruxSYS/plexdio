@@ -131,6 +131,28 @@ impl YtClient {
         Ok(v)
     }
 
+    /// A song's radio as a page: "Mix" (the song, then what YouTube plays after it), followed by
+    /// the shelves of its Related tab when that loads.
+    pub fn radio(&self, video_id: &str) -> Result<Page> {
+        let v = self.music(
+            "next",
+            json!({ "videoId": video_id, "playlistId": format!("RDAMVM{video_id}"), "isAudioOnly": true }),
+            "",
+        )?;
+        let (songs, related) = parse::radio(&v);
+        let mut sections = vec![super::Section {
+            title: "Mix".into(),
+            items: songs.into_iter().map(super::Item::Song).collect(),
+        }];
+        if let Some(id) = related {
+            match self.browse(&id) {
+                Ok(p) => sections.extend(p.sections),
+                Err(e) => log::info!("youtube: related to {video_id}: {e}"),
+            }
+        }
+        Ok(Page { header: None, sections, continuation: None })
+    }
+
     pub fn browse(&self, browse_id: &str) -> Result<Page> {
         self.music("browse", json!({ "browseId": browse_id }), "")
             .map(|v| parse::page(&v))

@@ -45,6 +45,10 @@ pub struct YtPages<'a> {
     pub search: &'a mut String,
     /// The search being shown (instead of Home), if any.
     pub query: Option<&'a str>,
+    /// "Recently played", newest first.
+    pub recent: &'a [Id],
+    /// The song the suggestions are based on: video id and title.
+    pub seed: Option<(&'a str, &'a str)>,
 }
 
 pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages) {
@@ -87,10 +91,78 @@ pub fn youtube_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, tab: YtTab, p: YtPages
         }
         return;
     }
-    let Some(view) = ready(ui, ctx, p.pages, tab_key(tab)) else {
+    let mut open: Option<(Entry, Vec<Id>)> = None;
+    egui::ScrollArea::vertical()
+        .id_salt("ytm-home")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            recently_played(ui, ctx, p.recent, &mut open);
+            if let Some((vid, title)) = p.seed {
+                suggestions(ui, ctx, p.pages, vid, title, &mut open);
+            }
+            if let Some(view) = ready(ui, ctx, p.pages, tab_key(tab)) {
+                shelf_rows(ui, ctx, view, "ytm-home", false, &mut open);
+            }
+            ui.add_space(12.0);
+        });
+    if let Some((e, songs)) = open {
+        open_entry(ctx, e, &songs);
+    }
+}
+
+/// "Recently played": a row of song cards; a click plays the list from that song.
+fn recently_played(ui: &mut egui::Ui, ctx: &mut ViewCtx, recent: &[Id], open: &mut Option<(Entry, Vec<Id>)>) {
+    let cards: Vec<Card> = recent.iter().filter_map(|id| Card::of(ctx.lib, Entry::Song(*id))).collect();
+    if cards.is_empty() {
         return;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Recently played").size(18.0).strong());
+    ui.add_space(6.0);
+    card_row(ui, ctx.art, cards.len(), false, "ytm-recent", |i| cards[i].item(), |i, r| {
+        if r.clicked() {
+            *open = Some((cards[i].entry, recent.to_vec()));
+        }
+    });
+}
+
+/// Suggestions from the seed song: its mix (play it, or keep it as a playlist) and the shelves of
+/// its Related tab.
+fn suggestions(
+    ui: &mut egui::Ui,
+    ctx: &mut ViewCtx,
+    pages: &HashMap<String, PageState>,
+    vid: &str,
+    title: &str,
+    open: &mut Option<(Entry, Vec<Id>)>,
+) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(format!("Because you played “{title}”")).size(20.0).strong());
+    let view = match pages.get(&crate::ytm::service::radio_key(vid)) {
+        Some(PageState::Ready(v)) => v,
+        Some(PageState::Failed(e)) => {
+            ui.label(RichText::new(format!("No suggestions right now: {e}")).size(12.0).color(theme::TEXT_DIM));
+            return;
+        }
+        _ => {
+            loading(ui);
+            return;
+        }
     };
-    shelves(ui, ctx, view, "ytm-home", false);
+    let mix = view.sections.first().map(|s| s.songs()).unwrap_or_default();
+    if !mix.is_empty() {
+        ui.add_space(4.0);
+        hrow(ui, |ui| {
+            if theme::primary_button(ui, &format!("Play mix ({})", mix.len())).clicked() {
+                ctx.actions.push(UiAction::Play(mix.clone(), 0));
+            }
+            if theme::secondary_button(ui, "Save mix as playlist").clicked() {
+                ctx.actions.push(UiAction::NewPlaylist(mix.clone()));
+            }
+        });
+    }
+    shelf_rows(ui, ctx, view, "ytm-radio", false, open);
+    ui.add_space(10.0);
 }
 
 /// The page when it is ready; otherwise draws its loading or error state.
@@ -320,6 +392,82 @@ pub fn search_groups(view: &PageView) -> PageView {
     }
 }
 
+
+fn shelves(ui: &mut egui::Ui, ctx: &mut ViewCtx, view: &PageView, salt: &str, songs_as_list: bool) {
+    if view.sections.iter().all(|s| s.entries.is_empty()) {
+        ui.label(RichText::new("Nothing found.").color(theme::TEXT_DIM));
+        return;
+    }
+    let mut open: Option<(Entry, Vec<Id>)> = None;
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            shelf_rows(ui, ctx, view, salt, songs_as_list, &mut open);
+            ui.add_space(12.0);
+        });
+    if let Some((e, songs)) = open {
+        open_entry(ctx, e, &songs);
+    }
+}
+
+/// The shelves of a page (without a scroll area of their own).
+fn shelf_rows(
+    ui: &mut egui::Ui,
+    ctx: &mut ViewCtx,
+    view: &PageView,
+    salt: &str,
+    songs_as_list: bool,
+    open: &mut Option<(Entry, Vec<Id>)>,
+) {
+    let lib = ctx.lib;
+    for (si, s) in view.sections.iter().enumerate() {
+        if s.entries.is_empty() {
+            continue;
+        }
+        let songs = s.songs();
+        ui.add_space(6.0);
+        if !s.title.is_empty() {
+            ui.label(RichText::new(&s.title).size(18.0).strong());
+            ui.add_space(6.0);
+        }
+        if songs_as_list && songs.len() == s.entries.len() {
+            let rows = songs.len().min(20);
+            track_list(
+                ui,
+                ctx,
+                &songs,
+                TableOpts {
+                    album: true,
+                    artist: true,
+                    track_numbers: false,
+                    art: true,
+                    playlist: None,
+                },
+                rows,
+                &format!("{salt}-songs-{si}"),
+            );
+            continue;
+        }
+        let cards: Vec<Card> = s.entries.iter().filter_map(|e| Card::of(lib, *e)).collect();
+        let round =
+            !cards.is_empty() && cards.iter().all(|c| matches!(c.entry, Entry::Artist(_)));
+        card_row(
+            ui,
+            ctx.art,
+            cards.len(),
+            round,
+            &format!("{salt}-row-{si}"),
+            |i| cards[i].item(),
+            |i, r| {
+                if r.clicked() {
+                    *open = Some((cards[i].entry, songs.clone()));
+                }
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,68 +499,5 @@ mod tests {
                 _ => {}
             }
         }
-    }
-}
-
-fn shelves(ui: &mut egui::Ui, ctx: &mut ViewCtx, view: &PageView, salt: &str, songs_as_list: bool) {
-    let lib = ctx.lib;
-    if view.sections.iter().all(|s| s.entries.is_empty()) {
-        ui.label(RichText::new("Nothing found.").color(theme::TEXT_DIM));
-        return;
-    }
-    let mut open: Option<(Entry, Vec<Id>)> = None;
-    egui::ScrollArea::vertical()
-        .id_salt(salt)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (si, s) in view.sections.iter().enumerate() {
-                if s.entries.is_empty() {
-                    continue;
-                }
-                let songs = s.songs();
-                ui.add_space(6.0);
-                if !s.title.is_empty() {
-                    ui.label(RichText::new(&s.title).size(18.0).strong());
-                    ui.add_space(6.0);
-                }
-                if songs_as_list && songs.len() == s.entries.len() {
-                    let rows = songs.len().min(20);
-                    track_list(
-                        ui,
-                        ctx,
-                        &songs,
-                        TableOpts {
-                            album: true,
-                            artist: true,
-                            track_numbers: false,
-                            art: true,
-                            playlist: None,
-                        },
-                        rows,
-                        &format!("{salt}-songs-{si}"),
-                    );
-                    continue;
-                }
-                let cards: Vec<Card> = s.entries.iter().filter_map(|e| Card::of(lib, *e)).collect();
-                let round =
-                    !cards.is_empty() && cards.iter().all(|c| matches!(c.entry, Entry::Artist(_)));
-                card_row(
-                    ui,
-                    ctx.art,
-                    cards.len(),
-                    round,
-                    &format!("{salt}-row-{si}"),
-                    |i| cards[i].item(),
-                    |i, r| {
-                        if r.clicked() {
-                            open = Some((cards[i].entry, songs.clone()));
-                        }
-                    },
-                );
-            }
-            ui.add_space(12.0);
-        });
-    if let Some((e, songs)) = open {
-        open_entry(ctx, e, &songs);
     }
 }

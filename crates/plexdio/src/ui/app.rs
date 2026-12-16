@@ -3891,6 +3891,8 @@ impl PlexdioApp {
                             pages: &self.ytm.pages,
                             search: &mut self.ytm.search,
                             query: self.ytm.query.as_deref(),
+                            recent: &self.ytm.recent_ids,
+                            seed: self.ytm.seed.as_ref().map(|(v, t)| (v.as_str(), t.as_str())),
                         };
                         super::views::youtube::youtube_view(ui, &mut vc, *tab, pages);
                     }
@@ -5132,6 +5134,7 @@ impl UiApp for PlexdioApp {
             }
         }
         self.update_discord();
+        self.ytm_note_played();
         let title = match (&self.playback.track, self.playback.state) {
             (Some(t), PlayState::Playing | PlayState::Paused) => format!("{} — {} · Plexdio", t.title, t.artist),
             _ => "Plexdio".to_string(),

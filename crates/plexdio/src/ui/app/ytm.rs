@@ -36,6 +36,13 @@ pub struct YtState {
     more: HashMap<String, u32>,
     /// Settings → yt-dlp: what is installed, and the Install/Update job.
     pub ytdlp: Arc<std::sync::Mutex<YtdlpState>>,
+    /// `Config::ytm_recent` as library ids (refreshed while the tab shows).
+    pub recent_ids: Vec<crate::library_model::Id>,
+    /// The song the suggestions are based on: video id and title (the YouTube song playing,
+    /// else the last one played).
+    pub seed: Option<(String, String)>,
+    /// The last track noted in "Recently played".
+    noted: Option<crate::library_model::Id>,
 }
 
 /// The yt-dlp row of Settings (desktop). Filled by background threads.
@@ -80,6 +87,9 @@ impl YtState {
             query: None,
             more: HashMap::new(),
             ytdlp: Default::default(),
+            recent_ids: Vec::new(),
+            seed: None,
+            noted: None,
         }
     }
 
@@ -264,9 +274,77 @@ impl PlexdioApp {
             return;
         }
         self.ytm.pages.insert(key.to_string(), PageState::Loading);
-        match key.strip_prefix("search:") {
-            Some(q) => s.request(Request::Search(q.to_string())),
-            None => s.request(Request::Page(key.to_string())),
+        if let Some(q) = key.strip_prefix("search:") {
+            s.request(Request::Search(q.to_string()));
+        } else if let Some(vid) = key.strip_prefix("radio:") {
+            s.request(Request::Radio(vid.to_string()));
+        } else {
+            s.request(Request::Page(key.to_string()));
+        }
+    }
+
+    /// Every frame: a YouTube song that started playing goes to the front of "Recently played"
+    /// (saved with the config, so it is there after a restart).
+    pub(super) fn ytm_note_played(&mut self) {
+        let Some(id) = self.playback.track.as_ref().map(|t| t.id) else { return };
+        if self.ytm.noted == Some(id)
+            || !crate::ytm::catalog::is_yt(id)
+            || self.playback.state != crate::audio::engine::PlayState::Playing
+        {
+            return;
+        }
+        self.ytm.noted = Some(id);
+        let Some(lib) = self.library.as_ref() else { return };
+        let Some(t) = lib.track(id) else { return };
+        let Some(vid) = crate::ytm::catalog::video_id(t) else { return };
+        let link = |name: &str, id: crate::library_model::Id| {
+            (!name.is_empty()).then(|| crate::ytm::Link {
+                name: name.to_string(),
+                id: lib.ext.yt_id(id).map(str::to_string),
+            })
+        };
+        let song = crate::ytm::Song {
+            video_id: vid.to_string(),
+            title: t.title.to_string(),
+            artists: link(&t.artist, t.artist_id).into_iter().collect(),
+            album: link(&t.album, t.album_id),
+            duration_ms: t.duration_ms.max(self.playback.duration_ms.min(u32::MAX as u64) as u32),
+            thumb: t.thumb.as_deref().map(str::to_string),
+        };
+        let recent = &mut self.config.ytm_recent;
+        recent.retain(|s| s.video_id != song.video_id);
+        recent.insert(0, song);
+        recent.truncate(crate::config::YTM_RECENT_MAX);
+        self.save_config();
+    }
+
+    /// The tab's own shelves: "Recently played" as library ids, and the radio of the seed song.
+    fn ytm_prepare_suggestions(&mut self) {
+        let Some(lib) = self.library.as_mut() else { return };
+        self.ytm.recent_ids = self
+            .config
+            .ytm_recent
+            .iter()
+            .map(|s| {
+                let id = lib.ext.id(&s.video_id);
+                if lib.track(id).is_none() {
+                    lib.ext.add_song(s);
+                }
+                id
+            })
+            .collect();
+        let playing = self
+            .playback
+            .track
+            .as_ref()
+            .filter(|t| crate::ytm::catalog::is_yt(t.id))
+            .and_then(|t| lib.track(t.id))
+            .and_then(|t| Some((crate::ytm::catalog::video_id(t)?.to_string(), t.title.to_string())));
+        self.ytm.seed = playing.or_else(|| {
+            self.config.ytm_recent.first().map(|s| (s.video_id.clone(), s.title.clone()))
+        });
+        if let Some((vid, _)) = self.ytm.seed.clone() {
+            self.ytm_request(&crate::ytm::service::radio_key(&vid), false);
         }
     }
 
@@ -279,7 +357,10 @@ impl PlexdioApp {
         match self.route.clone() {
             Route::YouTube(tab) => match self.ytm.query.clone() {
                 Some(q) => self.ytm_request(&yview::search_key(&q), false),
-                None => self.ytm_request(yview::tab_key(tab), false),
+                None => {
+                    self.ytm_request(yview::tab_key(tab), false);
+                    self.ytm_prepare_suggestions();
+                }
             },
             // The YouTube Music section of the Plex Home page (from the same page cache as the
             // tab; the worker fetches it while Plex Home draws).

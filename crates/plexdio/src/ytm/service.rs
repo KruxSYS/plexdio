@@ -19,6 +19,9 @@ pub enum Request {
         token: String,
     },
     Search(String),
+    /// A song's radio and related shelves, by video id (answered as a `Page` with
+    /// [`radio_key`]).
+    Radio(String),
     /// Empty the page/song cache ("Clear" in Settings → Storage). No response.
     ClearCache,
 }
@@ -29,6 +32,11 @@ pub enum Response {
     Page { key: String, result: Result<Page> },
     More { key: String, result: Result<Page> },
     Search { query: String, result: Result<Page> },
+}
+
+/// The page key of a song's radio.
+pub fn radio_key(video_id: &str) -> String {
+    format!("radio:{video_id}")
 }
 
 /// Run one request; `None` for those without an answer.
@@ -47,6 +55,13 @@ fn handle(client: &YtClient, db: Option<&CatalogDb>, req: Request) -> Option<Res
                 db.save_songs(p.songs());
             }
             Response::More { key, result }
+        }
+        Request::Radio(vid) => {
+            let result = client.radio(&vid);
+            if let (Ok(p), Some(db)) = (&result, db) {
+                db.save_songs(p.songs());
+            }
+            Response::Page { key: radio_key(&vid), result }
         }
         Request::Search(query) => {
             let result = client.search(&query, None);

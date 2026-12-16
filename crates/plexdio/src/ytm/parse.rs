@@ -431,6 +431,30 @@ fn panel_video(v: &Value) -> Option<Song> {
     Some(song)
 }
 
+/// A song's radio from a `next` response: the watch queue (the song first, then what YouTube
+/// would play after it, without repeats) and the browse id of the Related tab (`MPTRt_…`), whose
+/// page has "You might also like", "Recommended playlists", "Similar artists"…
+pub fn radio(v: &Value) -> (Vec<Song>, Option<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let songs = page(v)
+        .songs()
+        .filter(|s| seen.insert(s.video_id.clone()))
+        .cloned()
+        .collect();
+    (songs, related_id(v))
+}
+
+fn related_id(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => map.iter().find_map(|(k, c)| match c {
+            Value::String(s) if k == "browseId" && s.starts_with("MPTR") => Some(s.clone()),
+            _ => related_id(c),
+        }),
+        Value::Array(list) => list.iter().find_map(related_id),
+        _ => None,
+    }
+}
+
 fn find_key<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     match v {
         Value::Object(m) => {
@@ -502,6 +526,15 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn radio_is_the_watch_queue_and_the_related_tab() {
+        let (songs, related) = radio(&fixture("next"));
+        assert!(songs.len() >= 3, "{songs:?}");
+        assert!(songs.iter().all(|s| !s.video_id.is_empty() && !s.title.is_empty()));
+        assert!(songs.iter().any(|s| !s.artists.is_empty()));
+        assert!(related.is_some_and(|r| r.starts_with("MPTR")));
     }
 
     #[test]

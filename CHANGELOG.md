@@ -10,6 +10,19 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+YouTube Music remembers what you played and suggests more. For Windows, Linux and Android.
+
+### Added
+
+- **Recently played** at the top of the YouTube Music tab: the last 30 YouTube Music songs you
+  played, newest first, kept across restarts. Click one to play the list from there.
+- **Suggestions from what you are playing.** Under it, "Because you played “…”" follows the YouTube
+  Music song playing (or the last one you played): a 50-song **mix** based on it, with **Play mix**
+  and **Save mix as playlist**, followed by YouTube Music's related shelves for that song ("You
+  might also like", recommended playlists, similar artists). Still no account needed.
+
 ## [0.5.1] - 2026-12-16
 
 YouTube Music plays again after the first song. For Windows, Linux and Android.
