@@ -899,7 +899,7 @@ line means and how to clear the audio cache by hand.
 ## Testing
 
 ```sh
-cargo test --workspace                                  # 433 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
+cargo test --workspace                                  # 436 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
 cargo test --workspace --target x86_64-pc-windows-gnu   # same suite under Wine
 cargo test -p plexdio --test touch_layout               # touch mode at 412×915 and 915×412, 48 dp audit
 semgrep scan --config p/default --metrics off crates     # 0 findings

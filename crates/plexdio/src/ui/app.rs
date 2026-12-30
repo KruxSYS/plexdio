@@ -143,6 +143,8 @@ enum LyricsState {
 
 /// "No lyrics" answers are re-checked after this long (lyrics may have been added since).
 const LYRICS_MISSING_TTL: i64 = 7 * 86_400;
+/// Said when only YouTube songs are to be played on other players.
+const CAST_NO_YOUTUBE: &str = "YouTube songs can't play on other devices.";
 
 /// Outcome of one playlist edit sent to the server.
 #[derive(Debug)]
@@ -1994,7 +1996,9 @@ impl PlexdioApp {
     /// Start playback of `ids` at `start`, building stream sources for the current server.
     fn play_ids(&mut self, ids: &[crate::library_model::Id], start: usize) {
         if let Some(c) = &self.cast {
-            if let Some(&first) = ids.get(start).or(ids.first()) {
+            if !ids.is_empty() && ids.iter().all(|id| crate::ytm::catalog::is_yt(*id)) {
+                self.banner = Some((CAST_NO_YOUTUBE.into(), true));
+            } else if let Some(&first) = ids.get(start).or(ids.first()) {
                 c.send(crate::player::cast::CastCmd::Play { ids: ids.to_vec(), start: first, offset_ms: 0 });
             }
             return;
@@ -2364,7 +2368,9 @@ impl PlexdioApp {
         log::info!("casting to {}", players.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
         let ctx = self.jobs.sender().1;
         let session = crate::player::cast::CastSession::start(pms, players, move || ctx.request_repaint());
-        if let (false, Some(start)) = (ids.is_empty(), current) {
+        if !ids.is_empty() && ids.iter().all(|id| crate::ytm::catalog::is_yt(*id)) {
+            self.banner = Some((CAST_NO_YOUTUBE.into(), true));
+        } else if let (false, Some(start)) = (ids.is_empty(), current) {
             session.send(crate::player::cast::CastCmd::Play { ids, start, offset_ms: offset });
         }
         self.cast = Some(session);

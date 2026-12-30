@@ -4,6 +4,7 @@
 
 use crate::plex::remote::{PlayerInfo, RemoteTimeline};
 use crate::plex::server::PmsClient;
+use crate::ytm::catalog::is_yt;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,6 +38,16 @@ pub struct CastSession {
     status: Arc<Mutex<CastStatus>>,
 }
 
+/// The command to play what a Plex player can of a queue. It gets its songs from the server, so
+/// YouTube songs are left out; starting at one starts at the next Plex song instead. `None`
+/// without any Plex song.
+fn plex_part(ids: &[i64], start: i64, offset_ms: u64) -> Option<CastCmd> {
+    let at = ids.iter().position(|id| *id == start).unwrap_or(0);
+    let first = ids[at..].iter().chain(&ids[..at]).copied().find(|id| !is_yt(*id))?;
+    let ids = ids.iter().copied().filter(|id| !is_yt(*id)).collect();
+    Some(CastCmd::Play { ids, start: first, offset_ms: if first == start { offset_ms } else { 0 } })
+}
+
 /// How often the leader's timeline is read.
 const POLL: Duration = Duration::from_millis(1000);
 
@@ -60,15 +71,20 @@ impl CastSession {
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
+                let cmd = match cmd {
+                    Some(CastCmd::Play { ids, start, offset_ms }) => {
+                        let plex = plex_part(&ids, start, offset_ms);
+                        if let Ok(mut s) = st.lock() {
+                            s.ids = ids;
+                        }
+                        plex
+                    }
+                    other => other,
+                };
                 let mut error = None;
                 if let Some(cmd) = cmd {
                     let leader_state = st.lock().ok().and_then(|s| s.timeline.as_ref().map(|t| t.state.clone())).unwrap_or_default();
                     let stop = cmd == CastCmd::Stop;
-                    if let CastCmd::Play { ids, .. } = &cmd {
-                        if let Ok(mut s) = st.lock() {
-                            s.ids = ids.clone();
-                        }
-                    }
                     let queue = match &cmd {
                         CastCmd::Play { ids, .. } => match pms.create_play_queue(ids) {
                             Ok(q) => Some(q),
@@ -138,5 +154,21 @@ impl CastSession {
             [p] => p.name.clone(),
             [p, rest @ ..] => format!("{} + {}", p.name, rest.len()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn players_get_only_the_plex_songs() {
+        let play = |ids: &[i64], start, offset_ms| Some(CastCmd::Play { ids: ids.to_vec(), start, offset_ms });
+        assert_eq!(plex_part(&[1, 2, 3], 2, 500), play(&[1, 2, 3], 2, 500));
+        assert_eq!(plex_part(&[-5, 1, -6, 2], 1, 500), play(&[1, 2], 1, 500));
+        assert_eq!(plex_part(&[-5, 1, -6, 2], -6, 500), play(&[1, 2], 2, 0), "the next one, from its start");
+        assert_eq!(plex_part(&[1, 2, -6], -6, 500), play(&[1, 2], 1, 0), "after the last: the first");
+        assert_eq!(plex_part(&[-5, -6], -5, 0), None);
+        assert_eq!(plex_part(&[], 0, 0), None);
     }
 }

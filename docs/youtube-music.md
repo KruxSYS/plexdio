@@ -220,6 +220,8 @@ YouTube songs are not Plex songs, so these Plex features don't apply to them:
   playlist's download button counts only its Plex songs).
 - **No ratings** (no stars in menus or the player bar).
 - **No radio** started from a YouTube song, album or artist.
+- **Not cast.** Other players get their songs from the Plex server, so a mixed queue plays only its Plex
+  songs there. Back on this device it is complete again.
 - **Nothing is reported to Plex.** No timeline (Now Playing on the server), no scrobble, no play
   count, no local play history. The Plex song before a YouTube song is reported as stopped.
 - **No lyrics** (the lyrics panel says there are none).

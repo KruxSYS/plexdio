@@ -1355,3 +1355,81 @@ fn whole_album_and_mix_pages_are_added() {
     assert_eq!(h.rows(id), want);
     assert_eq!(playlist_writes(&mock), 0);
 }
+
+/// Pick the mock's "Kitchen" player in the cast menu. Returns where the menu's button is.
+fn cast_to_kitchen(h: &mut Harness) -> egui::Pos2 {
+    // The player bar's right end: volume, mute, visualiser, cast.
+    h.settle();
+    let mut bar: Vec<egui::Rect> = h.widgets().into_iter().filter(|r| r.top() > h.size.y - 110.0 && (r.width() - 18.0).abs() < 1.0).collect();
+    bar.sort_by(|a, b| b.right().total_cmp(&a.right()));
+    let button = bar[2].center();
+    h.click_at(button, egui::PointerButton::Primary);
+    assert!(h.sees("Play on"), "{:?}", h.texts);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !h.sees("Kitchen") {
+        assert!(Instant::now() < end, "no players");
+        h.run_for(20);
+    }
+    // The menu grows upwards with the list.
+    h.settle();
+    let kitchen = h.texts.iter().find(|(t, _)| t.starts_with("Kitchen")).unwrap().0.clone();
+    h.click(&kitchen);
+    h.click("Play there");
+    button
+}
+
+/// Other players get their songs from the Plex server, which doesn't know the YouTube ones.
+#[test]
+fn casting_a_mixed_playlist_plays_its_plex_songs() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("cast", &mock);
+    let p = plex(&h);
+    let (y1, y2) = (raw_id("ytMockSong1"), raw_id("ytMockSong2"));
+    let id = h.create("Both sources", &[y1, p[0], y2, p[1]]);
+    let ids = h.rows(id);
+    h.app.act(UiAction::Play(ids.clone(), 1));
+    h.until("playback", |a| a.playback.state == PlayState::Playing);
+
+    let cast_button = cast_to_kitchen(&mut h);
+    let player = |m: &MockServer| m.state.lock().unwrap().players.values().find(|p| p.name == "Kitchen").cloned().unwrap();
+    let queues = |m: &MockServer| -> Vec<String> { m.requests_to("/playQueues").iter().map(|r| r.query["uri"].rsplit('/').next().unwrap().to_string()).collect() };
+    let plex_only = format!("{},{}", p[0], p[1]);
+    let playing = |m: &MockServer, id: i64| {
+        let k = player(m);
+        k.state == "playing" && k.queue.get(k.index) == Some(&(id as u64))
+    };
+    h.until("the player", |_| playing(&mock, p[0]));
+    assert_eq!(queues(&mock), [plex_only.clone()], "no YouTube id is sent to the server");
+    // The queue shown is still the whole one.
+    h.until("the player's state", |a| a.playback.track.as_ref().is_some_and(|t| t.id == p[0]));
+    assert_eq!(h.app.playback.queue.iter().map(|q| q.info.id).collect::<Vec<_>>(), ids);
+
+    // Started at a YouTube song: the next Plex song.
+    h.app.act(UiAction::Play(ids.clone(), 2));
+    h.until("the next Plex song", |_| playing(&mock, p[1]));
+    assert_eq!(queues(&mock).last(), Some(&plex_only));
+    // Back on this computer, the YouTube songs are there again.
+    h.until("the player's state", |a| a.playback.track.as_ref().is_some_and(|t| t.id == p[1]));
+    h.click_at(cast_button, egui::PointerButton::Primary);
+    h.click("This computer");
+    h.until("playback here", |a| a.playback.state == PlayState::Playing && a.playback.sink != "Kitchen");
+    assert_eq!(h.app.playback.queue.iter().map(|q| q.info.id).collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn casting_only_youtube_songs_says_why_it_does_not_play() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("cast-yt", &mock);
+    let (y1, y2) = (raw_id("ytMockSong1"), raw_id("ytMockSong2"));
+    let first = plex(&h)[0];
+    h.app.act(UiAction::Play(vec![first], 0));
+    h.until("playback", |a| a.playback.state == PlayState::Playing);
+    cast_to_kitchen(&mut h);
+    h.until("the player", |a| a.playback.sink == "Kitchen");
+    let sent = mock.requests_to("/playQueues").len();
+    h.app.act(UiAction::Play(vec![y1, y2], 0));
+    h.until("the message", |a| a.banner.as_ref().is_some_and(|(t, error)| *error && t.contains("YouTube songs can't play on other devices")));
+    assert_eq!(mock.requests_to("/playQueues").len(), sent);
+}
