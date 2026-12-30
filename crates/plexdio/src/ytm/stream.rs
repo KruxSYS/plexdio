@@ -145,6 +145,11 @@ fn client_order() -> Vec<&'static ClientDef> {
             r.iter().map(|(k, _)| *k).collect()
         })
         .unwrap_or_default();
+    order_after(&refused)
+}
+
+/// [`CLIENTS`] with the `refused` ones last.
+fn order_after(refused: &[&str]) -> Vec<&'static ClientDef> {
     let mut order: Vec<&'static ClientDef> = CLIENTS.iter().collect();
     // Stable: the table order holds within each group.
     order.sort_by_key(|c| refused.contains(&c.key));
@@ -452,12 +457,14 @@ mod tests {
 
     #[test]
     fn a_refused_client_goes_last() {
-        assert_eq!(client_order()[0].key, CLIENTS[0].key);
-        refused(CLIENTS[0].key);
-        let order = client_order();
+        let first = CLIENTS[0].key;
+        assert_eq!(order_after(&[])[0].key, first);
+        let order = order_after(&[first]);
         assert_eq!(order.len(), CLIENTS.len());
-        assert_eq!(order.last().unwrap().key, CLIENTS[0].key);
-        REFUSED.lock().unwrap().clear();
+        assert_eq!(order.last().unwrap().key, first);
+        // A refusal counts from then on. (Other tests in this process may have added theirs.)
+        refused(first);
+        assert_ne!(client_order()[0].key, first);
     }
 
     #[test]
