@@ -501,13 +501,22 @@ fn header(v: &Value) -> Option<Header> {
     })
 }
 
-/// The next-page token of a long list, in either of the two shapes YouTube uses.
+/// The next-page token of a long list, in either of the two shapes YouTube uses. The token of
+/// the page itself (`sectionListRenderer`) is not one: it leads to more shelves, such as "Related
+/// playlists", and playlist pages have it even when there are no more songs.
 fn continuation(v: &Value) -> Option<String> {
-    let c = find_key(v, &["nextContinuationData", "continuationCommand"])?;
-    c.get("continuation")
-        .or_else(|| c.get("token"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    match v {
+        Value::Object(map) => map.iter().find_map(|(k, child)| match k.as_str() {
+            "nextContinuationData" | "continuationCommand" => {
+                let token = child.get("continuation").or_else(|| child.get("token"))?;
+                token.as_str().map(str::to_string)
+            }
+            "sectionListRenderer" | "sectionListContinuation" => continuation(child.get("contents")?),
+            _ => continuation(child),
+        }),
+        Value::Array(a) => a.iter().find_map(continuation),
+        _ => None,
+    }
 }
 
 pub fn visitor_data(v: &Value) -> Option<String> {

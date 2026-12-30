@@ -172,8 +172,9 @@ impl PlexdioApp {
         });
         self.audio_cache.set_resolver(Some(service.resolver()));
         self.ytm.service = Some(service);
-        // YouTube songs kept in Plex playlists.
+        // YouTube songs kept in Plex playlists, and those of playlists on this device.
         self.overlay_ingest();
+        self.local_refresh();
         log::info!("YouTube Music on");
     }
 
@@ -199,6 +200,7 @@ impl PlexdioApp {
             lib.ext.clear();
             self.library_ver += 1;
         }
+        self.local_refresh();
     }
 
     /// A result from the worker.

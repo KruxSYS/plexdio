@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 pub const COOKIE: &str = "SID=mock-sid; HSID=mock-hsid; SAPISID=mock-sapisid; __Secure-3PAPISID=mock-sapisid; LOGIN_INFO=mock";
 pub const ACCOUNT_NAME: &str = "Mock Listener";
 pub const VISITOR_DATA: &str = "CgtNb2NrVmlzaXRvcg%3D%3D";
-/// Liked songs are served in pages of this many, with a continuation token.
+/// Liked songs and playlists are served in pages of this many, with a continuation token.
 pub const PAGE: usize = 4;
 
 /// Failure injection for the YouTube Music mock.
@@ -46,6 +46,8 @@ pub struct YtFaults {
     pub no_length: HashSet<String>,
     /// Every InnerTube call answers 503 (a YouTube outage).
     pub server_error: bool,
+    /// Playlist continuation pages that start at this song or later answer 503.
+    pub fail_more_from: Option<usize>,
     /// The next this many signed-in checks answer signed out (a hiccup), then it works again.
     pub signed_out_once: u32,
     /// The InnerTube calls in order (`browse`, `search`, `account`, `player`, `visitor`), with
@@ -209,6 +211,13 @@ pub static PLAYLISTS: &[List] = &[
     },
 ];
 
+/// A playlist of three pages. Not on Home; search finds it by its title.
+pub static LONG: List = List {
+    id: "VLPLmockLongWayRound",
+    title: "The Long Way Round",
+    songs: &[8, 0, 4, 7, 1, 5, 2, 6, 3],
+};
+
 /// Liked songs ("LM"), served by `FEmusic_liked_videos` and `VLLM`.
 pub static LIKED: &[usize] = &[0, 1, 4, 5, 6, 7];
 
@@ -262,6 +271,13 @@ pub fn route(
                 (true, false) => format!("{name} signed-out"),
             });
             let no_length = st.ytm.no_length.clone();
+            let more_from = req
+                .get("continuation")
+                .and_then(Value::as_str)
+                .and_then(|t| list_token(t)?.1.into());
+            if more_from.zip(st.ytm.fail_more_from).is_some_and(|(off, bad)| off >= bad) {
+                return Some(status(503));
+            }
             let resp = match rest {
                 ["browse"] => browse(&base, &req, signed_in),
                 ["search"] => search(&base, &req, signed_in),
@@ -419,8 +435,7 @@ fn album_card(base: &str, i: usize) -> Value {
     } })
 }
 
-fn playlist_card(base: &str, i: usize) -> Value {
-    let p = &PLAYLISTS[i];
+fn playlist_card(base: &str, p: &List) -> Value {
     json!({ "musicTwoRowItemRenderer": {
         "thumbnailRenderer": thumb(base, p.id, false),
         "title": { "runs": [browse_run(p.title, p.id, "MUSIC_PAGE_TYPE_PLAYLIST")] },
@@ -465,9 +480,34 @@ fn sign_in_prompt() -> Value {
     ])
 }
 
+/// The playlist and offset of a playlist page's continuation token (`list:<id>:<offset>`).
+fn list_token(token: &str) -> Option<(&'static List, usize)> {
+    let (id, off) = token.strip_prefix("list:")?.rsplit_once(':')?;
+    let p = PLAYLISTS.iter().chain([&LONG]).find(|p| p.id == id)?;
+    Some((p, off.parse().ok()?))
+}
+
+/// The songs of `p` from `off` on, one page of them, ending in the token of the next page as the
+/// real list does (a `continuationItemRenderer` after the last row).
+fn list_page(base: &str, p: &List, off: usize) -> Vec<Value> {
+    let mut rows: Vec<Value> = p.songs.iter().skip(off).take(PAGE).map(|&i| song_row(base, i, false)).collect();
+    if off + PAGE < p.songs.len() {
+        rows.push(json!({ "continuationItemRenderer": { "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN", "continuationEndpoint": {
+            "continuationCommand": { "token": format!("list:{}:{}", p.id, off + PAGE), "request": "CONTINUATION_REQUEST_TYPE_BROWSE" } } } }));
+    }
+    rows
+}
+
 fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
     if let Some(token) = req.get("continuation").and_then(Value::as_str) {
-        // Only liked songs paginate: token = "liked:<offset>".
+        if let Some((p, off)) = list_token(token) {
+            return Some(json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": list_page(base, p, off) } }] }));
+        }
+        if token.starts_with("related:") {
+            let cards = PLAYLISTS.iter().map(|p| playlist_card(base, p)).collect();
+            return Some(json!({ "continuationContents": { "sectionListContinuation": { "contents": [carousel("Related playlists", cards)] } } }));
+        }
+        // Liked songs: token = "liked:<offset>".
         let off: usize = token.strip_prefix("liked:")?.parse().ok()?;
         if !signed_in {
             return Some(json!({}));
@@ -497,9 +537,7 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
             ),
             carousel(
                 "Featured playlists",
-                (0..PLAYLISTS.len())
-                    .map(|i| playlist_card(base, i))
-                    .collect(),
+                PLAYLISTS.iter().map(|p| playlist_card(base, p)).collect(),
             ),
         ]),
         "FEmusic_liked_videos" | "VLLM" if signed_in => {
@@ -525,7 +563,7 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
             let mut items = vec![
                 json!({ "musicTwoRowItemRenderer": { "title": runs("New playlist"), "navigationEndpoint": { "createPlaylistEndpoint": {} } } }),
             ];
-            items.extend((0..PLAYLISTS.len()).map(|i| playlist_card(base, i)));
+            items.extend(PLAYLISTS.iter().map(|p| playlist_card(base, p)));
             single_column(vec![json!({ "gridRenderer": { "items": items } })])
         }
         "FEmusic_liked_videos"
@@ -552,22 +590,22 @@ fn browse(base: &str, req: &Value, signed_in: bool) -> Option<Value> {
             two_column(header, shelf("", rows, None))
         }
         id if id.starts_with("VL") => {
-            let p = PLAYLISTS.iter().find(|p| p.id == id)?;
+            let p = PLAYLISTS.iter().chain([&LONG]).find(|p| p.id == id)?;
             let header = json!({ "musicResponsiveHeaderRenderer": {
                 "thumbnail": thumb(base, p.id, false),
                 "title": runs(p.title),
                 "subtitle": runs("Playlist • 2026"),
                 "straplineTextOne": runs(ACCOUNT_NAME),
             } });
-            let rows = p
-                .songs
-                .iter()
-                .map(|&i| song_row(base, i, false))
-                .collect::<Vec<_>>();
-            two_column(
+            let mut v = two_column(
                 header,
-                json!({ "musicPlaylistShelfRenderer": { "contents": rows } }),
-            )
+                json!({ "musicPlaylistShelfRenderer": { "contents": list_page(base, p, 0) } }),
+            );
+            // Every real playlist page has this token too, whether or not there are more songs.
+            // It leads to a "Related playlists" carousel.
+            v["contents"]["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"]["continuations"] =
+                json!([{ "nextContinuationData": { "continuation": format!("related:{}", p.id) } }]);
+            v
         }
         id if id.starts_with("UC") => {
             let (ai, a) = ARTISTS.iter().enumerate().find(|(_, a)| a.id == id)?;
@@ -619,8 +657,9 @@ fn search(base: &str, req: &Value, _signed_in: bool) -> Option<Value> {
         .filter(|(_, a)| hit(a.name))
         .map(|(i, _)| artist_row(base, i))
         .collect();
+    let lists: Vec<Value> = [&LONG].into_iter().filter(|p| hit(p.title)).map(|p| playlist_card(base, p)).collect();
     let mut sections = Vec::new();
-    for (title, items) in [("Songs", songs), ("Albums", albums), ("Artists", artists)] {
+    for (title, items) in [("Songs", songs), ("Albums", albums), ("Artists", artists), ("Playlists", lists)] {
         if !items.is_empty() {
             sections.push(shelf(title, items, None));
         }

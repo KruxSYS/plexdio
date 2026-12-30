@@ -9,6 +9,9 @@ use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense};
 use std::sync::Arc;
 
+/// Where playlists of [`crate::local_playlists`] are, as badges, menus and pages call it.
+pub const ON_THIS_DEVICE: &str = "On this device";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibTab {
     Artists,

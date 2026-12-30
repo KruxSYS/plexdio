@@ -32,6 +32,8 @@ pub struct MockConfig {
     pub bind: String,
     /// Host name advertised in connection URIs.
     pub advertise_host: String,
+    /// Id of the media server ([`SERVER_ID`] by default), to have two different servers.
+    pub server_id: String,
     /// PIN polls before the PIN is auto-approved (`None` = only via the /auth page).
     pub auto_approve_after: Option<u32>,
     /// Generate a large synthetic library with this many tracks instead of the fixture library.
@@ -108,6 +110,7 @@ impl Default for MockConfig {
             port: 0,
             bind: "127.0.0.1".into(),
             advertise_host: "127.0.0.1".into(),
+            server_id: SERVER_ID.into(),
             auto_approve_after: Some(2),
             synthetic_tracks: None,
             sonic: true,
@@ -187,6 +190,8 @@ pub struct State {
     pub faults: Faults,
     /// YouTube Music mock state and failure injection.
     pub ytm: ytm::YtFaults,
+    /// More reachable servers on the account: (id, URL) of other mocks.
+    pub other_servers: Vec<(String, String)>,
 }
 
 pub struct MockServer {
@@ -226,6 +231,7 @@ impl MockServer {
                 ("mock-player-3".to_string(), MockPlayer::new("Living Room TV", "Plex for Android (TV)")),
             ]),
             play_queues: HashMap::new(),
+            other_servers: Vec::new(),
         }));
         let server = Arc::new(server);
         let stop = Arc::new(AtomicBool::new(false));
@@ -445,9 +451,9 @@ fn route(state: &Arc<Mutex<State>>, method: &Method, path: &str, q: &HashMap<Str
             }
             let base = st.base_url.clone();
             let port = base.rsplit(':').next().unwrap_or("32400").to_string();
-            return json_resp(200, &json!([
+            let mut servers = json!([
                 { "name": "Mock Music Server", "product": "Plex Media Server", "productVersion": "1.40.0",
-                  "platform": "Linux", "clientIdentifier": SERVER_ID, "provides": "server", "owned": true,
+                  "platform": "Linux", "clientIdentifier": st.config.server_id, "provides": "server", "owned": true,
                   "accessToken": SERVER_TOKEN, "presence": true, "httpsRequired": false,
                   "connections": [
                     // Dead local connection first: exercises connection racing.
@@ -463,7 +469,14 @@ fn route(state: &Arc<Mutex<State>>, method: &Method, path: &str, q: &HashMap<Str
                   ] },
                 { "name": "Living Room TV", "product": "Plex for Android (TV)", "clientIdentifier": "mock-player-3",
                   "provides": "player,pubsub-player", "owned": true, "presence": true, "platform": "Android", "connections": [] }
-            ]));
+            ]);
+            for (id, url) in &st.other_servers {
+                let port = url.rsplit(':').next().unwrap_or("32400");
+                servers.as_array_mut().expect("an array").push(json!({ "name": "Second Mock Server", "product": "Plex Media Server", "productVersion": "1.40.0",
+                  "platform": "Linux", "clientIdentifier": id, "provides": "server", "owned": true, "accessToken": SERVER_TOKEN, "presence": true, "httpsRequired": false,
+                  "connections": [{ "protocol": "http", "address": "127.0.0.1", "port": port, "uri": url, "local": true, "relay": false, "IPv6": false }] }));
+            }
+            return json_resp(200, &servers);
         }
         _ => {}
     }
@@ -479,7 +492,7 @@ fn route(state: &Arc<Mutex<State>>, method: &Method, path: &str, q: &HashMap<Str
     let lib = &st.library;
     match (method, segs.as_slice()) {
         (Method::Get, ["identity"]) => json_resp(200, &json!({ "MediaContainer": {
-            "size": 0, "machineIdentifier": SERVER_ID, "version": "1.40.0" } })),
+            "size": 0, "machineIdentifier": st.config.server_id, "version": "1.40.0" } })),
         (Method::Get, ["library", "sections"]) => json_resp(200, &json!({ "MediaContainer": { "size": 3, "Directory": [
             { "key": MUSIC_SECTION, "type": "artist", "title": "Music", "agent": "tv.plex.agents.music", "uuid": "sec-music", "updatedAt": lib.clock },
             { "key": EMPTY_SECTION, "type": "artist", "title": "Empty Music", "agent": "tv.plex.agents.music", "uuid": "sec-empty", "updatedAt": library::BASE_TIME },

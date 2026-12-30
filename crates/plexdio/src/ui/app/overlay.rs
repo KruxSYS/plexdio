@@ -23,7 +23,7 @@ impl PlexdioApp {
     /// the file, hidden).
     pub fn overlay_entries(&self, pl: Id) -> Vec<Entry> {
         match (&self.overlay, self.overlay_server()) {
-            (Some(o), Some(server)) if self.ytm.enabled() && !is_yt(pl) => {
+            (Some(o), Some(server)) if self.ytm.enabled() && !is_yt(pl) && !crate::local_playlists::is_local(pl) => {
                 o.entries(&server, pl).to_vec()
             }
             _ => Vec::new(),
@@ -66,8 +66,8 @@ impl PlexdioApp {
         }
     }
 
-    /// A YouTube track as an overlay song (enough to show and play it later).
-    fn yt_song(&self, id: Id) -> Option<Song> {
+    /// A YouTube track as a playlist on this device keeps it (enough to show and play it later).
+    pub(super) fn yt_song(&self, id: Id) -> Option<Song> {
         let lib = self.library.as_ref()?;
         let t = lib.track(id)?;
         let video_id = crate::ytm::catalog::video_id(t)?.to_string();

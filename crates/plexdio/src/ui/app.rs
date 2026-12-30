@@ -11,6 +11,7 @@ use crate::plex::auth::PlexTv;
 use crate::plex::models::{Directory, Hub, Pin, PlexUser, Resource};
 use crate::plex::resources::{pick_best, ServerConnection};
 use crate::library_model::Id;
+use crate::local_playlists::is_local;
 use crate::player::mixes::Mixes;
 use crate::player::radio;
 use crate::player::report::{Reporter, ReportState};
@@ -28,13 +29,14 @@ use super::icons::{self, Icon};
 use super::runner::WindowCmd;
 use crate::win::smtc::{NowPlaying, Smtc, SmtcButton, SmtcEvents};
 use crate::win::tray::{TrayEvent, TrayHandle};
-use super::views::common::{fmt_duration, LibTab, RadioSeed, RadioStation, Route, Selection, UiAction, ViewCtx};
+use super::views::common::{fmt_duration, LibTab, RadioSeed, RadioStation, Route, Selection, UiAction, ViewCtx, ON_THIS_DEVICE};
 use super::views::library::BrowseState;
 use super::views::search::SearchState;
 use super::jobs::Jobs;
 use super::runner::UiApp;
 use super::theme;
 
+mod local;
 mod now_playing;
 mod overlay;
 mod ride;
@@ -160,12 +162,14 @@ pub struct PlaylistSaved {
 /// A modal dialog over the main window.
 #[derive(Debug, Clone)]
 enum Dialog {
-    /// Name a new playlist holding `ids`; `open` shows it once it is created.
-    NewPlaylist { title: String, ids: Vec<Id>, open: bool },
+    /// Name a new playlist holding `ids`, on this device (`local`) or the Plex server; `open`
+    /// shows it once it is created. `note`: see [`Self::Duplicates`].
+    NewPlaylist { title: String, ids: Vec<Id>, open: bool, local: bool, note: Option<String> },
     Rename { playlist: Id, title: String },
     ConfirmDelete { playlist: Id, title: String },
-    /// `dupes` of `ids` are already in the playlist.
-    Duplicates { playlist: Id, ids: Vec<Id>, dupes: usize },
+    /// `dupes` of `ids` are already in the playlist. `note` goes with the final message (songs of
+    /// a YouTube playlist that could not be loaded).
+    Duplicates { playlist: Id, ids: Vec<Id>, dupes: usize, note: Option<String> },
     /// Confirm deleting every download.
     ConfirmRemoveDownloads,
     /// Track details; `local_plays` from this app's play history.
@@ -175,12 +179,22 @@ enum Dialog {
 /// A playlist edit for the server, with the server's item ids already looked up.
 #[derive(Debug, Clone)]
 enum PlaylistOp {
-    Create { title: String, ids: Vec<Id>, open: bool },
-    Add { playlist: Id, title: String, ids: Vec<Id> },
+    Create { title: String, ids: Vec<Id>, open: bool, note: Option<String> },
+    Add { playlist: Id, title: String, ids: Vec<Id>, note: Option<String> },
     Remove { playlist: Id, items: Vec<i64> },
     Move { playlist: Id, item: i64, after: Option<i64> },
     Rename { playlist: Id, title: String },
     Delete { playlist: Id, title: String },
+}
+
+impl PlaylistOp {
+    /// The playlist it changes (none for a new one).
+    fn target(&self) -> Option<Id> {
+        match self {
+            Self::Create { .. } => None,
+            Self::Add { playlist, .. } | Self::Remove { playlist, .. } | Self::Move { playlist, .. } | Self::Rename { playlist, .. } | Self::Delete { playlist, .. } => Some(*playlist),
+        }
+    }
 }
 
 /// Background sync status shown in the sidebar.
@@ -396,6 +410,10 @@ pub struct PlexdioApp {
     playlist_busy: bool,
     /// YouTube songs kept in Plex playlists on this device (read on first use).
     overlay: Option<crate::ytm::overlay::Overlay>,
+    /// Playlists on this device.
+    local: crate::local_playlists::Store,
+    /// A problem reading them has been shown.
+    local_reported: bool,
     /// YouTube songs for the playlist being created ("New playlist" from YouTube songs).
     pending_overlay: Option<Vec<crate::ytm::Song>>,
     /// Home mixes ("Made for you").
@@ -564,6 +582,8 @@ impl PlexdioApp {
             playlist_ops: Default::default(),
             playlist_busy: false,
             overlay: None,
+            local: crate::local_playlists::Store::load(&crate::local_playlists::default_path()),
+            local_reported: false,
             pending_overlay: None,
             mixes: Mixes::default(),
             mixes_dirty: true,
@@ -872,6 +892,7 @@ impl PlexdioApp {
                 // YouTube first: it needs the catalog to find its covers.
                 self.ytm_clear_cache();
                 self.library = Some(LibraryModel::default());
+                self.local_refresh();
                 self.mixes = Mixes::default();
                 self.mixes_dirty = true;
                 self.banner = Some(("Library cache cleared.".into(), false));
@@ -1390,6 +1411,9 @@ impl PlexdioApp {
                         self.library = Some(LibraryModel::default());
                     }
                 }
+                // Before the downloads and the saved queue, which refer to their songs.
+                self.local_refresh();
+                self.local_report_problem();
                 if first_load && !self.offline {
                     self.start_sync(false);
                     self.flush_pending_scrobbles();
@@ -1703,12 +1727,9 @@ impl PlexdioApp {
             UiAction::Navigate(r) => self.navigate(r),
             UiAction::Rate(id, rating) => self.rate_track(id, rating),
             UiAction::NewPlaylist(ids) => {
-                if self.can_edit_playlists() {
-                    let open = ids.is_empty();
-                    self.dialog = Some(Dialog::NewPlaylist { title: String::new(), ids, open });
-                }
+                self.ask_new_playlist(ids, None)
             }
-            UiAction::AddToPlaylist(pl, ids) => self.add_to_playlist(pl, ids, None),
+            UiAction::AddToPlaylist(pl, ids) => self.add_to_playlist(pl, ids, None, None),
             UiAction::RemoveFromPlaylist(pl, rows) => {
                 self.selection.clear();
                 self.remove_from_playlist(pl, &rows)
@@ -2536,12 +2557,13 @@ impl PlexdioApp {
     /// Make the downloads match the pins: delete songs no longer wanted, queue missing ones.
     fn reconcile_downloads(&mut self) {
         use crate::cache::offline::{prune_dir, wanted_tracks, Downloader, Job};
+        let keep_all = self.local_pins_unsure();
         let (Some(lib), Some(dir), Some(db_path)) = (self.library.as_ref(), self.offline_dl.dir.clone(), self.db_path.clone()) else { return };
         let pins: Vec<_> = self.offline_dl.pins.iter().copied().collect();
         let wanted = wanted_tracks(lib, &pins);
         let wanted_set: std::collections::HashSet<Id> = wanted.iter().copied().collect();
         // Delete what is no longer wanted.
-        let stale: Vec<Id> = self.offline_dl.files.keys().copied().filter(|id| !wanted_set.contains(id)).collect();
+        let stale: Vec<Id> = self.offline_dl.files.keys().copied().filter(|id| !keep_all && !wanted_set.contains(id)).collect();
         if !stale.is_empty() {
             if let Ok(db) = LibraryDb::open(&db_path) {
                 for id in &stale {
@@ -2565,15 +2587,15 @@ impl PlexdioApp {
         // Everything in the folder that is not a wanted song's file (or its `.part`) goes.
         let mut keep: std::collections::HashSet<String> = self.offline_dl.files.values().map(|(f, _)| f.clone()).collect();
         keep.extend(wanted.iter().filter_map(|id| lib.track(*id)).map(|t| format!("{}.{}", t.id, download_ext(t))));
-        std::thread::spawn({
+        if !keep_all {
             let dir = dir.clone();
-            move || {
+            std::thread::spawn(move || {
                 let n = prune_dir(&dir, &keep);
                 if n > 0 {
                     log::info!("removed {n} downloads that are no longer wanted");
                 }
-            }
-        });
+            });
+        }
         let pms_local = self.pms.as_ref().is_some_and(|p| p.conn.local);
         if jobs.is_empty() {
             return;
@@ -2671,17 +2693,33 @@ impl PlexdioApp {
     // the server one at a time. After each one the playlists are re-read from the server into the
     // cache; when no further edit is waiting, that copy replaces the local one.
 
-    /// Playlists can only be edited with a server connection.
+    /// Ask for the name and place of a new playlist holding `ids`.
+    fn ask_new_playlist(&mut self, ids: Vec<Id>, note: Option<String>) {
+        // On this device when Plex can't take it (as a whole), otherwise on the server.
+        let local = !self.server_editable() || ids.iter().any(|id| crate::ytm::catalog::is_yt(*id));
+        let open = ids.is_empty();
+        self.dialog = Some(Dialog::NewPlaylist { title: String::new(), ids, open, local, note });
+    }
+
+    fn server_editable(&self) -> bool {
+        !self.offline && self.pms.is_some()
+    }
+
+    /// Playlists on the server can only be edited with a connection to it.
     fn can_edit_playlists(&mut self) -> bool {
-        if self.offline || self.pms.is_none() {
+        if !self.server_editable() {
             self.banner = Some(("Connect to your server to edit playlists.".into(), true));
             return false;
         }
         true
     }
 
-    /// The playlist, if it exists, is a regular one and the server is reachable.
+    /// The playlist, if it exists, is a regular one and its server is reachable (one on this
+    /// device needs none).
     fn can_edit_playlist(&mut self, id: Id) -> Option<crate::library_model::Playlist> {
+        if is_local(id) {
+            return self.library.as_ref().and_then(|l| l.playlist(id)).cloned();
+        }
         if !self.can_edit_playlists() {
             return None;
         }
@@ -2697,14 +2735,18 @@ impl PlexdioApp {
     }
 
     /// Append tracks to a playlist. `skip_dupes`: `None` asks when some are already in it.
-    fn add_to_playlist(&mut self, pl: Id, ids: Vec<Id>, skip_dupes: Option<bool>) {
+    /// `note` goes with the final message.
+    fn add_to_playlist(&mut self, pl: Id, ids: Vec<Id>, skip_dupes: Option<bool>, note: Option<String>) {
+        if is_local(pl) {
+            return self.local_add(pl, ids, skip_dupes, note);
+        }
         let Some(p) = self.can_edit_playlist(pl) else { return };
         // YouTube songs: a sure Plex match adds that track; the rest stay in the local overlay.
         let (plex, yt) = self.split_for_playlist(&ids);
         let have: std::collections::HashSet<Id> = p.items.iter().copied().collect();
         let dupes = plex.iter().filter(|id| have.contains(id)).count() + self.overlay_dupes(pl, &yt);
         if dupes > 0 && skip_dupes.is_none() {
-            self.dialog = Some(Dialog::Duplicates { playlist: pl, ids, dupes });
+            self.dialog = Some(Dialog::Duplicates { playlist: pl, ids, dupes, note });
             return;
         }
         let skip = skip_dupes == Some(true);
@@ -2716,7 +2758,8 @@ impl PlexdioApp {
             self.overlay_add(&p, yt);
             self.library_ver += 1;
             if ids.is_empty() {
-                self.banner = Some((format!("Added {} to “{}”. Songs that aren't in your Plex library are kept on this device.", plural_s(n, "song", "songs"), p.title), false));
+                let done = format!("Added {} to “{}”. Songs that aren't in your Plex library are kept on this device.", plural_s(n, "song", "songs"), p.title);
+                self.banner = Some(local::with_note(done, note.clone()));
             }
         }
         if ids.is_empty() {
@@ -2732,11 +2775,14 @@ impl PlexdioApp {
             }
             self.library_ver += 1;
         }
-        self.queue_playlist_op(PlaylistOp::Add { playlist: pl, title: p.title.to_string(), ids });
+        self.queue_playlist_op(PlaylistOp::Add { playlist: pl, title: p.title.to_string(), ids, note });
     }
 
     /// Remove playlist page table rows.
     fn remove_from_playlist(&mut self, pl: Id, rows: &[usize]) {
+        if is_local(pl) {
+            return self.local_remove(pl, rows);
+        }
         let Some(p) = self.can_edit_playlist(pl) else { return };
         // Table rows are the merged page: Plex entries go on the server, YouTube ones locally.
         let (visible, _) = self.playlist_page_rows(&p);
@@ -2786,6 +2832,9 @@ impl PlexdioApp {
         if from == to {
             return;
         }
+        if is_local(pl) {
+            return self.local_move(pl, from, to);
+        }
         use crate::ytm::overlay::Row;
         let Some(p) = self.can_edit_playlist(pl) else { return };
         // Rows of the merged page (Plex and YouTube entries).
@@ -2833,12 +2882,16 @@ impl PlexdioApp {
     /// Create a Plex playlist holding `ids` ("New playlist"). YouTube songs: matched ones go in
     /// as Plex tracks, the rest into the new playlist's overlay once the server created it.
     pub fn create_playlist(&mut self, title: String, ids: Vec<Id>, open: bool) {
+        self.create_server_playlist(title, ids, open, None);
+    }
+
+    fn create_server_playlist(&mut self, title: String, ids: Vec<Id>, open: bool, note: Option<String>) {
         if !self.can_edit_playlists() {
             return;
         }
         let (ids, yt) = self.split_for_playlist(&ids);
         self.pending_overlay = (!yt.is_empty()).then_some(yt);
-        self.queue_playlist_op(PlaylistOp::Create { title, ids, open });
+        self.queue_playlist_op(PlaylistOp::Create { title, ids, open, note });
     }
 
     fn rename_playlist(&mut self, pl: Id, title: String) {
@@ -2846,6 +2899,9 @@ impl PlexdioApp {
         let Some(p) = self.can_edit_playlist(pl) else { return };
         if title.is_empty() || *p.title == *title {
             return;
+        }
+        if is_local(pl) {
+            return self.local_rename(pl, &title);
         }
         if let Some(l) = &mut self.library {
             if let Some(p) = l.playlist_mut(pl) {
@@ -2858,19 +2914,31 @@ impl PlexdioApp {
 
     fn delete_playlist(&mut self, pl: Id) {
         let Some(p) = self.can_edit_playlist(pl) else { return };
+        if is_local(pl) {
+            return self.local_delete(pl);
+        }
         if let Some(l) = &mut self.library {
             l.playlists.retain(|x| x.id != pl);
             self.library_ver += 1;
         }
-        // Leave the page of the deleted playlist and drop it from the back history.
+        self.leave_playlist(pl);
+        self.queue_playlist_op(PlaylistOp::Delete { playlist: pl, title: p.title.to_string() });
+    }
+
+    /// Leave the page of a deleted playlist and drop it from the back history.
+    fn leave_playlist(&mut self, pl: Id) {
         self.history.retain(|r| *r != Route::Playlist(pl));
         if self.route == Route::Playlist(pl) {
             self.route = self.history.pop().unwrap_or(Route::Playlists);
         }
-        self.queue_playlist_op(PlaylistOp::Delete { playlist: pl, title: p.title.to_string() });
     }
 
     fn queue_playlist_op(&mut self, op: PlaylistOp) {
+        // Playlists on this device are never sent anywhere, whatever led here.
+        if op.target().is_some_and(is_local) {
+            log::error!("not sending an edit of a playlist on this device to the server");
+            return;
+        }
         self.playlist_ops.push_back(op);
         self.pump_playlist_ops();
     }
@@ -2947,15 +3015,18 @@ impl PlexdioApp {
         enum Out {
             Keep,
             Close,
-            Create(String, Vec<Id>, bool),
+            Create { title: String, ids: Vec<Id>, open: bool, local: bool, note: Option<String> },
             Rename(Id, String),
             Delete(Id),
-            Add(Id, Vec<Id>, bool),
+            Add(Id, Vec<Id>, bool, Option<String>),
             RemoveDownloads,
         }
         let mut out = Out::Keep;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(20)).corner_radius(theme::RADIUS);
         let touch = self.is_touch();
+        // Where a new playlist can go, or why not.
+        let no_server = (!self.server_editable()).then_some("Your Plex server isn't connected.");
+        let no_local = self.local.locked().map(str::to_string);
         let mut modal = egui::Modal::new(egui::Id::unique("dialog")).frame(frame);
         let mut width = 380.0;
         if touch {
@@ -2969,14 +3040,17 @@ impl PlexdioApp {
             ui.spacing_mut().item_spacing.y = 10.0;
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             match &mut dialog {
-                Dialog::NewPlaylist { title, ids, open } => {
+                Dialog::NewPlaylist { title, ids, open, local, note } => {
                     ui.label(RichText::new("New playlist").size(18.0).strong());
                     if !ids.is_empty() {
                         ui.label(RichText::new(format!("With {} {}", ids.len(), if ids.len() == 1 { "track" } else { "tracks" })).color(theme::TEXT_DIM));
                     }
                     name_field(ui, title, "Playlist name");
-                    let ok = !title.trim().is_empty();
-                    dialog_buttons(ui, "Create", ok, &mut out, Out::Close, || Out::Create(title.trim().to_string(), ids.clone(), *open), enter);
+                    let has_yt = ids.iter().any(|id| crate::ytm::catalog::is_yt(*id));
+                    let place_ok = playlist_place(ui, local, no_server, no_local.as_deref(), has_yt);
+                    let ok = place_ok && !title.trim().is_empty();
+                    let create = || Out::Create { title: title.trim().to_string(), ids: ids.clone(), open: *open, local: *local, note: note.clone() };
+                    dialog_buttons(ui, "Create", ok, &mut out, Out::Close, create, enter);
                 }
                 Dialog::Rename { playlist, title } => {
                     ui.label(RichText::new("Rename playlist").size(18.0).strong());
@@ -2986,7 +3060,11 @@ impl PlexdioApp {
                 }
                 Dialog::ConfirmDelete { playlist, title } => {
                     ui.label(RichText::new("Delete playlist?").size(18.0).strong());
-                    ui.label(format!("“{title}” will be deleted from your Plex server. The songs stay in your library."));
+                    ui.label(if is_local(*playlist) {
+                        format!("“{title}” will be deleted from this device. The songs themselves stay where they are.")
+                    } else {
+                        format!("“{title}” will be deleted from your Plex server. The songs stay in your library.")
+                    });
                     dialog_buttons(ui, "Delete", true, &mut out, Out::Close, || Out::Delete(*playlist), enter);
                 }
                 Dialog::ConfirmRemoveDownloads => {
@@ -3016,7 +3094,7 @@ impl PlexdioApp {
                         out = Out::Close;
                     }
                 }
-                Dialog::Duplicates { playlist, ids, dupes } => {
+                Dialog::Duplicates { playlist, ids, dupes, note } => {
                     let all = *dupes == ids.len();
                     ui.label(RichText::new("Already in this playlist").size(18.0).strong());
                     ui.label(if all {
@@ -3026,10 +3104,10 @@ impl PlexdioApp {
                     });
                     ui.horizontal(|ui| {
                         if ui.button("Add anyway").clicked() {
-                            out = Out::Add(*playlist, ids.clone(), false);
+                            out = Out::Add(*playlist, ids.clone(), false, note.clone());
                         }
                         if !all && ui.button("Skip duplicates").clicked() {
-                            out = Out::Add(*playlist, ids.clone(), true);
+                            out = Out::Add(*playlist, ids.clone(), true, note.clone());
                         }
                         if ui.button("Cancel").clicked() {
                             out = Out::Close;
@@ -3044,10 +3122,13 @@ impl PlexdioApp {
         match out {
             Out::Keep => self.dialog = Some(dialog),
             Out::Close => {}
-            Out::Create(title, ids, open) => self.create_playlist(title, ids, open),
+            Out::Create { title, ids, open, local: true, note } => {
+                self.create_local_playlist(title, &ids, open, note);
+            }
+            Out::Create { title, ids, open, local: false, note } => self.create_server_playlist(title, ids, open, note),
             Out::Rename(pl, title) => self.rename_playlist(pl, title),
             Out::Delete(pl) => self.delete_playlist(pl),
-            Out::Add(pl, ids, skip) => self.add_to_playlist(pl, ids, Some(skip)),
+            Out::Add(pl, ids, skip, note) => self.add_to_playlist(pl, ids, Some(skip), note),
             Out::RemoveDownloads => self.remove_all_downloads(),
         }
     }
@@ -4671,18 +4752,18 @@ fn run_playlist_op(pms: &PmsClient, db_path: &std::path::Path, op: PlaylistOp) -
     let plural = |n: usize| format!("{n} {}", if n == 1 { "track" } else { "tracks" });
     let (mut created, mut open, mut touched) = (None, false, Vec::new());
     let (res, done) = match op {
-        PlaylistOp::Create { title, ids, open: o } => {
+        PlaylistOp::Create { title, ids, open: o, note } => {
             open = o;
             let r = pms.create_playlist(&title, &ids).map(|id| {
                 created = Some(id);
                 touched.push(id);
             });
             let done = if ids.is_empty() { format!("Created “{title}”.") } else { format!("Created “{title}” with {}.", plural(ids.len())) };
-            (r, done)
+            (r, local::with_note(done, note).0)
         }
-        PlaylistOp::Add { playlist, title, ids } => {
+        PlaylistOp::Add { playlist, title, ids, note } => {
             touched.push(playlist);
-            (pms.add_to_playlist(playlist, &ids), format!("Added {} to “{title}”.", plural(ids.len())))
+            (pms.add_to_playlist(playlist, &ids), local::with_note(format!("Added {} to “{title}”.", plural(ids.len())), note).0)
         }
         PlaylistOp::Remove { playlist, items } => {
             touched.push(playlist);
@@ -4720,6 +4801,36 @@ fn name_field(ui: &mut egui::Ui, text: &mut String, hint: &str) {
     if ui.memory(|m| m.focused().is_none()) {
         resp.request_focus();
     }
+}
+
+/// Where a new playlist goes: on this device (`local`) or the Plex server. A place that is not
+/// available is greyed out with the reason below. Returns whether the chosen one is.
+fn playlist_place(ui: &mut egui::Ui, local: &mut bool, no_server: Option<&str>, no_local: Option<&str>, has_yt: bool) -> bool {
+    // The other place when the chosen one is not (or no longer) available.
+    if *local && no_local.is_some() && no_server.is_none() {
+        *local = false;
+    } else if !*local && no_server.is_some() && no_local.is_none() {
+        *local = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (value, label, off) in [(true, ON_THIS_DEVICE, no_local), (false, "Plex server", no_server)] {
+            ui.add_enabled_ui(off.is_none(), |ui| {
+                let size = egui::vec2(0.0, super::layout::target(ui, 0.0));
+                if ui.add(egui::Button::selectable(*local == value, label).min_size(size).corner_radius(theme::RADIUS)).clicked() {
+                    *local = value;
+                }
+            });
+        }
+    });
+    let about = match (*local, has_yt) {
+        (true, _) => "Kept only on this device. Nothing changes on Plex or YouTube.",
+        (false, true) => "YouTube songs that are in your Plex library are added as the Plex track.",
+        (false, false) => "Saved on your Plex server, for all your devices.",
+    };
+    for text in [Some(about), no_server, no_local].into_iter().flatten() {
+        ui.label(RichText::new(text).size(12.5).color(theme::TEXT_DIM));
+    }
+    if *local { no_local.is_none() } else { no_server.is_none() }
 }
 
 /// Confirm / Cancel row of a dialog; Enter confirms when `ok`.
