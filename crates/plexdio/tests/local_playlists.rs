@@ -438,6 +438,41 @@ fn plays_through_plex_youtube_and_plex() {
 }
 
 #[test]
+fn shuffle_play_next_and_add_to_queue_take_both_sources() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("queue", &mock);
+    let p = plex(&h);
+    let (y1, y2) = (raw_id("ytMockSong1"), raw_id("ytMockSong2"));
+    let id = h.create("Queue", &[p[0], y1, p[1], y2]);
+    let queue = |h: &Harness| h.app.playback.queue.iter().map(|q| q.info.id).collect::<Vec<_>>();
+    h.app.act(UiAction::Play(vec![p[2]], 0));
+    h.until("the queue", |a| a.playback.queue.len() == 1);
+    h.app.navigate(Route::Playlist(id));
+    h.settle();
+
+    // Add to queue: the whole playlist, in its order, behind what is there.
+    h.click_page_button(1);
+    h.until("the songs in the queue", |a| a.playback.queue.len() == 5);
+    assert_eq!(queue(&h), [p[2], p[0], y1, p[1], y2]);
+
+    // Play next, from a YouTube song's row.
+    h.click_at(h.at("Undertow"), egui::PointerButton::Secondary);
+    h.click("Play next");
+    h.until("the song in the queue", |a| a.playback.queue.len() == 6);
+    assert_eq!(queue(&h), [p[2], y2, p[0], y1, p[1], y2]);
+
+    // Shuffle: a new queue of the same songs.
+    h.click_page_button(0);
+    h.until("the shuffled queue", |a| a.playback.queue.len() == 4);
+    let (mut shuffled, mut songs) = (queue(&h), h.rows(id));
+    shuffled.sort_unstable();
+    songs.sort_unstable();
+    assert_eq!(shuffled, songs);
+    assert_eq!(h.rows(id), [p[0], y1, p[1], y2], "the playlist keeps its order");
+}
+
+#[test]
 fn survives_resync_a_server_edit_clear_cache_sign_out_and_restart() {
     let _g = serial();
     let mock = mock();
