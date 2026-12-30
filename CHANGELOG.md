@@ -31,6 +31,7 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 - **Dragging a playlist's songs into a new order by touch** did nothing when the finger was lifted
   (Android, and `--touch` with a touchscreen).
+- Opening another library of the same server deleted the downloads of the first one, and *Remove all* in Settings deleted those of every library on the server. Each library now keeps its own.
 - After switching libraries, YouTube Music's Home stayed blank until the next start.
 - The hint on an empty playlist showed a box instead of a character on phones.
 

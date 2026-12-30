@@ -13,7 +13,7 @@ use plexdio::secure_store::{MemoryStore, SecretStore};
 use plexdio::ui::app::{LaunchOptions, PlexdioApp, Screen};
 use plexdio::ui::layout::{self, LayoutMode};
 use plexdio::ui::runner::UiApp;
-use plexdio::ui::views::common::{Route, UiAction, YtTab};
+use plexdio::ui::views::common::{LibTab, Route, UiAction, YtTab};
 use plexdio::ui::views::youtube::{self as yview, PageState};
 use plexdio::ytm::catalog::raw_id;
 use std::path::PathBuf;
@@ -287,6 +287,11 @@ fn mock_server(id: &str) -> MockServer {
 /// Playlist edits that reached the server.
 fn playlist_writes(mock: &MockServer) -> usize {
     mock.requests().iter().filter(|r| r.path.starts_with("/playlists") && r.method != "GET").count()
+}
+
+/// Plex files asked for, whole or in part.
+fn file_requests(mock: &MockServer) -> usize {
+    mock.requests().iter().filter(|r| r.path.starts_with("/library/parts/")).count()
 }
 
 fn youtube_requests(mock: &MockServer) -> usize {
@@ -1076,4 +1081,146 @@ fn a_mixed_playlist_by_touch() {
     assert_eq!(playlist_writes(&mock), 0);
     small.dedup();
     assert!(small.is_empty(), "touch targets under 48 dp:\n{}", small.join("\n"));
+}
+
+/// The finished downloads a library (section) of the mock server knows of.
+fn recorded(section: &str) -> Vec<i64> {
+    let db = LibraryDb::open(&plexdio::cache::db::db_path("mock-server-0001", section)).unwrap();
+    let mut ids: Vec<i64> = db.offline_files().unwrap().into_keys().collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The songs the app counts as downloaded (what the Library's "Downloaded" filter shows).
+fn counted(h: &mut Harness) -> Vec<i64> {
+    h.app.navigate(Route::Library(LibTab::Tracks));
+    h.run_for(50);
+    let mut ids: Vec<i64> = h.app.browse.downloaded.iter().copied().collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The libraries of a server share one download folder: opening one must leave the others' files.
+#[test]
+fn downloads_survive_opening_another_library_of_the_server() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("shared-folder", &mock);
+    let p = plex(&h);
+    let mut songs = vec![p[0], p[1]];
+    songs.sort_unstable();
+    let id = h.create("Both sources", &[p[0], raw_id("ytMockSong1"), p[1]]);
+    h.app.act(UiAction::SetOffline(vec![(PinKind::Playlist, id)], true));
+    h.until("the downloads", |_| downloads() == songs && recorded(mockplex::MUSIC_SECTION) == songs);
+    let requests = file_requests(&mock);
+
+    h.open_library("mock-server-0001", "Empty Music");
+    h.run_for(1000);
+    assert_eq!(downloads(), songs, "the files, with another library open");
+    assert!(counted(&mut h).is_empty(), "they are not this library's");
+
+    h.open_library("mock-server-0001", "Music");
+    h.until("the first library", |a| a.library.as_ref().is_some_and(|l| l.playlist(PL).is_some()));
+    h.run_for(500);
+    assert_eq!(counted(&mut h), songs, "back in their library");
+    assert!(h.app.enter_offline("test"));
+    h.until("the cached library", |a| a.library.is_some());
+    assert_eq!(counted(&mut h), songs, "offline");
+    assert_eq!(h.rows(id), [p[0], raw_id("ytMockSong1"), p[1]]);
+    assert_eq!(downloads(), songs);
+    assert_eq!(file_requests(&mock), requests, "nothing was downloaded again");
+}
+
+#[test]
+fn removing_all_downloads_leaves_those_of_other_libraries() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("remove-all", &mock);
+    let p = plex(&h);
+    let mut songs = vec![p[0], p[1]];
+    songs.sort_unstable();
+    let id = h.create("Both sources", &[p[0], raw_id("ytMockSong1"), p[1]]);
+    h.app.act(UiAction::SetOffline(vec![(PinKind::Playlist, id)], true));
+    h.until("the downloads", |_| recorded(mockplex::MUSIC_SECTION) == songs);
+
+    // Another library has a finished download, and one on the way for a pinned album.
+    let other = plexdio::cache::db::db_path("mock-server-0001", mockplex::EMPTY_SECTION);
+    let db = LibraryDb::open(&other).unwrap();
+    db.set_offline_file(90_001, "90001.flac", 1, 1).unwrap();
+    db.set_pin((PinKind::Album, 7), true, 1).unwrap();
+    db.conn.execute("INSERT INTO tracks(id, album_id, title) VALUES (90002, 7, 'T')", []).unwrap();
+    drop(db);
+    let dir = plexdio::cache::offline::offline_dir("mock-server-0001");
+    let part = dir.join("90002.flac.part");
+    std::fs::write(dir.join("90001.flac"), b"x").unwrap();
+    std::fs::write(&part, b"x").unwrap();
+    let all = [&songs[..], &[90_001]].concat();
+    assert_eq!(downloads(), all);
+
+    let remove_all = |h: &mut Harness| {
+        h.size = egui::vec2(1600.0, 2400.0);
+        h.app.navigate(Route::Settings);
+        h.run_for(50);
+        h.click("Remove all");
+        h.click("Delete");
+    };
+    remove_all(&mut h);
+    h.run_for(500);
+    assert!(h.sees("Nothing downloaded yet. Use the download button on an album, playlist or mix."));
+    assert_eq!(downloads(), [90_001]);
+    assert!(part.is_file());
+    assert!(recorded(mockplex::MUSIC_SECTION).is_empty());
+    let pins = |section: &str| LibraryDb::open(&plexdio::cache::db::db_path("mock-server-0001", section)).unwrap().pins().unwrap();
+    assert_eq!(pins(mockplex::MUSIC_SECTION), []);
+    assert_eq!(pins(mockplex::EMPTY_SECTION), [(PinKind::Album, 7)]);
+    assert_eq!(recorded(mockplex::EMPTY_SECTION), [90_001]);
+
+    // While the other library can't be read, nothing is deleted or forgotten.
+    let pin = (PinKind::Playlist, id);
+    h.app.act(UiAction::SetOffline(vec![pin], true));
+    h.until("the downloads", |_| recorded(mockplex::MUSIC_SECTION) == songs);
+    std::fs::write(&other, "damaged ".repeat(500)).unwrap();
+    remove_all(&mut h);
+    h.run_for(500);
+    assert_eq!(downloads(), all);
+    assert!(part.is_file());
+    assert_eq!(recorded(mockplex::MUSIC_SECTION), songs);
+    assert_eq!(pins(mockplex::MUSIC_SECTION), [pin]);
+    assert!(h.app.banner.as_ref().is_some_and(|(text, error)| *error && text.starts_with("Nothing was removed")), "{:?}", h.app.banner);
+}
+
+/// The pin is in the first library's database, which is not open when the playlist goes.
+#[test]
+fn downloads_of_a_playlist_deleted_from_another_library_go_on_return() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("deleted-elsewhere", &mock);
+    let p = plex(&h);
+    let mut songs = vec![p[0], p[1]];
+    songs.sort_unstable();
+    let id = h.create("Both sources", &[p[0], raw_id("ytMockSong1"), p[1]]);
+    h.app.act(UiAction::SetOffline(vec![(PinKind::Playlist, id)], true));
+    h.until("the downloads", |_| recorded(mockplex::MUSIC_SECTION) == songs);
+
+    h.open_library("mock-server-0001", "Empty Music");
+    h.app.act(UiAction::DeletePlaylist(id));
+    h.settle();
+    h.click("Delete");
+    assert!(h.app.library.as_ref().unwrap().local.is_empty(), "the playlist is deleted");
+    h.run_for(500);
+    assert_eq!(downloads(), songs, "their library decides about them");
+
+    h.app.banner = None;
+    h.open_library("mock-server-0001", "Music");
+    h.until("the clean-up", |_| downloads().is_empty() && recorded(mockplex::MUSIC_SECTION).is_empty());
+    h.run_for(500);
+    assert!(counted(&mut h).is_empty());
+    assert!(h.app.banner.is_none(), "{:?}", h.app.banner);
+
+    // The pin that is left covers nothing and is in nobody's way.
+    let next = h.create("Next", &[p[2]]);
+    h.app.act(UiAction::SetOffline(vec![(PinKind::Playlist, next)], true));
+    h.until("the next download", |_| downloads() == [p[2]] && recorded(mockplex::MUSIC_SECTION) == [p[2]]);
+    h.app.act(UiAction::SetOffline(vec![(PinKind::Playlist, next)], false));
+    h.until("the removal", |_| downloads().is_empty());
 }

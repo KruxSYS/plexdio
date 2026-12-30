@@ -4,12 +4,13 @@
 //! downloaded in original quality into `offline/<server>/<track id>.<ext>`, a folder the audio
 //! cache's size limit never touches. Pins live in the library database, so a playlist that gains
 //! songs on the server gets them downloaded after the next sync, and removed songs are deleted.
+//! The libraries of a server share its folder but each have their own database.
 //! Plays made while offline are kept as pending scrobbles and sent once the server is back.
 
 use super::db::LibraryDb;
 use crate::library_model::{Id, LibraryModel};
 use crate::plex::Http;
-use rusqlite::params;
+use rusqlite::{params, Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -325,19 +326,66 @@ fn fetch(http: &Http, dir: &Path, job: &Job, notify: &dyn Fn(Event)) -> Result<(
     Err(last_err)
 }
 
-/// Delete files in `dir` that are not in `keep` (stale downloads and abandoned `.part` files of
-/// songs no longer wanted). Returns how many were removed.
-pub fn prune_dir(dir: &Path, keep: &HashSet<String>) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-    let mut n = 0;
+/// Delete every file in a server's download folder that is not in `keep` (file names; a matching
+/// `.part` is kept too). The server's libraries share the folder, so what the others may still
+/// need stays as well; `db_path` is the open library's database. When another one can't be read,
+/// nothing is deleted. Returns the number of files deleted.
+pub fn prune_dir(dir: &Path, db_path: &Path, keep: &HashSet<String>) -> Result<usize, String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(0) };
+    // Listed before the databases are read, so a download that starts meanwhile is not in here.
+    let mut unwanted: Vec<(PathBuf, Option<Id>)> = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let base = name.strip_suffix(".part").unwrap_or(&name);
-        if !keep.contains(base) && std::fs::remove_file(e.path()).is_ok() {
-            n += 1;
+        if !keep.contains(base) {
+            unwanted.push((e.path(), base.split('.').next().and_then(|id| id.parse().ok())));
         }
     }
-    n
+    if unwanted.is_empty() {
+        return Ok(0);
+    }
+    for other in other_libraries(dir, db_path).map_err(|e| format!("cannot list the library databases: {e}"))? {
+        unwanted = unclaimed(&other, unwanted).map_err(|e| format!("cannot read {}: {e}", other.display()))?;
+    }
+    Ok(unwanted.iter().filter(|(path, _)| std::fs::remove_file(path).is_ok()).count())
+}
+
+/// The databases of the other libraries whose downloads are in `dir` (see `db::db_file_name`).
+fn other_libraries(dir: &Path, db_path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let server = format!("{}_", dir.file_name().unwrap_or_default().to_string_lossy());
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(db_path.parent().unwrap_or(Path::new("")))? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&server) && name.ends_with(".sqlite") && Some(e.file_name().as_os_str()) != db_path.file_name() {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
+}
+
+/// The `files` (path, track id) the library in `db_path` has no claim to. It claims the songs it
+/// recorded as downloaded and, while anything in it is pinned, all its songs: which of them the
+/// pins cover is worked out when that library is opened. Only reads, where [`LibraryDb::open`]
+/// would create or migrate the database.
+fn unclaimed(db_path: &Path, files: Vec<(PathBuf, Option<Id>)>) -> rusqlite::Result<Vec<(PathBuf, Option<Id>)>> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    // A library last opened by a version without downloads has none.
+    if !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'offline_tracks')", [], |r| r.get::<_, bool>(0))? {
+        return Ok(files);
+    }
+    let mut claimed = conn.prepare(
+        "SELECT EXISTS(SELECT 1 FROM offline_tracks WHERE track_id = ?1)
+             OR (EXISTS(SELECT 1 FROM offline_pins) AND EXISTS(SELECT 1 FROM tracks WHERE id = ?1))",
+    )?;
+    let mut out = Vec::new();
+    for (path, id) in files {
+        if !claimed.query_row([id], |r| r.get::<_, bool>(0))? {
+            out.push((path, id));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -364,20 +412,96 @@ mod tests {
         assert!(db.pending_scrobbles().unwrap().is_empty());
     }
 
-    #[test]
-    fn prune_keeps_wanted_files_and_their_parts() {
-        let dir = std::env::temp_dir().join(format!("plexdio-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// A server's download folder with `files` in it and a database folder, in a fresh directory.
+    fn server(tag: &str, files: &[&str]) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("plexdio-prune-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, dbs) = (root.join("offline").join("srv"), root.join("db"));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["1.flac", "2.mp3", "3.ogg.part", "4.flac.part"] {
+        std::fs::create_dir_all(&dbs).unwrap();
+        for f in files {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
+        (root, dir, dbs)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    fn add_track(db: &LibraryDb, id: Id) {
+        db.conn.execute("INSERT INTO tracks(id, title) VALUES (?1, 'T')", [id]).unwrap();
+    }
+
+    #[test]
+    fn prune_keeps_wanted_files_and_their_parts() {
+        let (root, dir, dbs) = server("own", &["1.flac", "2.mp3", "3.ogg.part", "4.flac.part"]);
         let keep: HashSet<String> = ["1.flac".to_string(), "4.flac".to_string()].into();
-        assert_eq!(prune_dir(&dir, &keep), 2);
-        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(left, vec!["1.flac", "4.flac.part"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(prune_dir(&dir, &dbs.join("srv_1.sqlite"), &keep), Ok(2));
+        assert_eq!(names(&dir), ["1.flac", "4.flac.part"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_keeps_what_the_servers_other_libraries_need() {
+        let (root, dir, dbs) = server("shared", &["1.flac", "20.flac", "21.mp3.part", "22.flac", "30.flac", "40.flac", "x.tmp"]);
+        let open = dbs.join("srv_1.sqlite");
+        // The open library's own rows don't count: what it wants is in `keep`.
+        LibraryDb::open(&open).unwrap().set_offline_file(1, "1.flac", 1, 1).unwrap();
+        // A library with a finished download, and one on the way for a pinned playlist.
+        let two = LibraryDb::open(&dbs.join("srv_2.sqlite")).unwrap();
+        two.set_offline_file(20, "20.flac", 1, 1).unwrap();
+        add_track(&two, 21);
+        two.set_pin((PinKind::Playlist, 9), true, 1).unwrap();
+        // Nothing pinned: its songs' files are leftovers.
+        add_track(&LibraryDb::open(&dbs.join("srv_3.sqlite")).unwrap(), 30);
+        // Another server may use the same numbers.
+        LibraryDb::open(&dbs.join("other_1.sqlite")).unwrap().set_offline_file(40, "40.flac", 1, 1).unwrap();
+        assert_eq!(prune_dir(&dir, &open, &HashSet::new()), Ok(5));
+        assert_eq!(names(&dir), ["20.flac", "21.mp3.part"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_deletes_nothing_when_a_library_cannot_be_read() {
+        let (root, dir, dbs) = server("unreadable", &["1.flac", "2.flac.part"]);
+        let open = dbs.join("srv_1.sqlite");
+        LibraryDb::open(&open).unwrap();
+        let bad = dbs.join("srv_2.sqlite");
+        std::fs::write(&bad, "not a database, but long enough to have a header ".repeat(40)).unwrap();
+        assert!(prune_dir(&dir, &open, &HashSet::new()).unwrap_err().contains("srv_2.sqlite"));
+        assert_eq!(names(&dir), ["1.flac", "2.flac.part"]);
+        // With nothing to delete it does not matter.
+        assert_eq!(prune_dir(&dir, &open, &["1.flac".to_string(), "2.flac".to_string()].into()), Ok(0));
+        std::fs::remove_file(&bad).unwrap();
+        assert_eq!(prune_dir(&dir, &open, &HashSet::new()), Ok(2));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_neither_creates_nor_changes_databases() {
+        let (root, dir, dbs) = server("readonly", &["1.flac", "2.flac"]);
+        let open = dbs.join("srv_1.sqlite");
+        // One of an older version (opening it as a library would migrate it), one from before
+        // downloads, and an empty file.
+        let old = dbs.join("srv_2.sqlite");
+        let db = LibraryDb::open(&old).unwrap();
+        db.set_offline_file(2, "2.flac", 1, 1).unwrap();
+        db.set_meta("schema_version", "1").unwrap();
+        drop(db);
+        let older = dbs.join("srv_3.sqlite");
+        Connection::open(&older).unwrap().execute_batch("CREATE TABLE tracks(id INTEGER PRIMARY KEY); INSERT INTO tracks VALUES (1);").unwrap();
+        let empty = dbs.join("srv_4.sqlite");
+        std::fs::write(&empty, b"").unwrap();
+        let all = [&old, &older, &empty];
+        let before = all.map(|p| std::fs::read(p).unwrap());
+        assert_eq!(prune_dir(&dir, &open, &HashSet::new()), Ok(1));
+        assert_eq!(names(&dir), ["2.flac"]);
+        assert!(all.map(|p| std::fs::read(p).unwrap()) == before, "a database was written to");
+        assert_eq!(names(&dbs).iter().filter(|n| n.ends_with(".sqlite")).count(), 3, "{:?}", names(&dbs));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

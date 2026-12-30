@@ -2587,16 +2587,16 @@ impl PlexdioApp {
                 .collect(),
             None => Vec::new(),
         };
-        // Everything in the folder that is not a wanted song's file (or its `.part`) goes.
+        // Everything in the folder that is not a wanted song's file (or its `.part`) goes, except
+        // what the server's other libraries need.
         let mut keep: std::collections::HashSet<String> = self.offline_dl.files.values().map(|(f, _)| f.clone()).collect();
         keep.extend(wanted.iter().filter_map(|id| lib.track(*id)).map(|t| format!("{}.{}", t.id, download_ext(t))));
         if !keep_all {
-            let dir = dir.clone();
-            std::thread::spawn(move || {
-                let n = prune_dir(&dir, &keep);
-                if n > 0 {
-                    log::info!("removed {n} downloads that are no longer wanted");
-                }
+            let (dir, db_path) = (dir.clone(), db_path.clone());
+            std::thread::spawn(move || match prune_dir(&dir, &db_path, &keep) {
+                Ok(0) => {}
+                Ok(n) => log::info!("removed {n} downloads that are no longer wanted"),
+                Err(e) => log::warn!("unwanted downloads are kept for now: {e}"),
             });
         }
         let pms_local = self.pms.as_ref().is_some_and(|p| p.conn.local);
@@ -2648,19 +2648,28 @@ impl PlexdioApp {
         }
     }
 
-    /// Delete every download of this library and forget the pins.
+    /// Delete every download of this library and forget the pins. The server's other libraries
+    /// keep theirs.
     fn remove_all_downloads(&mut self) {
         if let Some(d) = &self.downloader {
             d.cancel_all();
+        }
+        if let (Some(dir), Some(db_path)) = (&self.offline_dl.dir, &self.db_path) {
+            if let Err(e) = crate::cache::offline::prune_dir(dir, db_path, &Default::default()) {
+                log::warn!("downloads not removed: {e}");
+                self.banner = Some(("Nothing was removed: the downloads of your other libraries could not be checked.".into(), true));
+                // The downloads cancelled above go on.
+                self.offline_dl.queued.clear();
+                self.offline_dl.current = None;
+                self.reconcile_downloads();
+                return;
+            }
         }
         if let Some(db) = self.db_path.as_ref().and_then(|p| LibraryDb::open(p).ok()) {
             let _ = db.clear_pins();
             for id in self.offline_dl.files.keys() {
                 let _ = db.remove_offline_file(*id);
             }
-        }
-        if let Some(dir) = &self.offline_dl.dir {
-            crate::cache::offline::prune_dir(dir, &Default::default());
         }
         let dir = self.offline_dl.dir.take();
         self.offline_dl = crate::cache::offline::OfflineState { dir, ver: self.offline_dl.ver + 1, ..Default::default() };
