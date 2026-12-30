@@ -759,8 +759,9 @@ fn touch_track_row(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], opts: Table
     }
 }
 
-/// The touch action sheet: the right-click menus of the desktop, as a full-width bottom sheet.
-/// Call once per frame after the page.
+/// The touch action sheet: the right-click menus of the desktop, as a full-width bottom sheet
+/// that scrolls when the screen is lower than its menu (a phone on its side). Call once per
+/// frame after the page.
 pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
     let Some(sheet) = ctx.touch.as_ref().and_then(|t| t.sheet.clone()) else { return };
     let screen = ui.ctx().content_rect();
@@ -768,6 +769,7 @@ pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
     let area = egui::Modal::default_area(egui::Id::unique("action-sheet")).anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -ins.bottom));
     let frame = egui::Frame::popup(&ui.ctx().global_style()).inner_margin(egui::Margin::symmetric(12, 12)).corner_radius(0);
     let width = (screen.width() - ins.left - ins.right - 24.0).min(640.0);
+    let height = screen.height() - ins.top - ins.bottom - frame.total_margin().sum().y;
     let chosen_before = ctx.actions.len();
     let modal = egui::Modal::new(egui::Id::unique("action-sheet-modal")).area(area).frame(frame).show(ui.ctx(), |ui| {
         ui.set_width(width);
@@ -777,7 +779,7 @@ pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
             w.bg_stroke = egui::Stroke::NONE;
         }
         wv.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| match &sheet {
+        let menu = |ui: &mut egui::Ui| match &sheet {
             MenuSheet::Track { id, ids, row, playlist } => {
                 if let Some(t) = ctx.lib.track(*id) {
                     ui.horizontal(|ui| {
@@ -803,6 +805,10 @@ pub fn action_sheet(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
                     ui.close();
                 }
             }
+        };
+        // Without the minimum it stays as low as the last sheet shown was.
+        egui::ScrollArea::vertical().id_salt("action-sheet").max_height(height).min_scrolled_height(height).show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), menu);
         });
     });
     // Something was chosen (also from a submenu like Add to playlist, whose close only closes

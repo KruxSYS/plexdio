@@ -1000,6 +1000,68 @@ fn a_download_takes_the_plex_songs_and_follows_edits() {
     assert_eq!(db.pins().unwrap(), []);
 }
 
+/// A phone on its side is lower than a song's ⋮ sheet: the sheet starts with its first entries in
+/// view and scrolls to the others, so a playlist can still be picked.
+#[test]
+fn a_song_sheet_higher_than_the_screen_scrolls() {
+    let _g = serial();
+    let mock = mock();
+    let _ = std::fs::remove_dir_all(home("low"));
+    let mut h = open_as(LayoutMode::Touch, config(), &home("low"), &mock);
+    let id = h.create("Pocket mix", &[]);
+    h.app.banner = None;
+    // egui scrolls by drag once it has seen a finger.
+    let touch = |phase| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(0), phase, pos: egui::pos2(1.0, 1.0), force: None };
+    h.events.extend([touch(egui::TouchPhase::Start), touch(egui::TouchPhase::End)]);
+
+    let song = plex(&h)[0];
+    let title = h.app.library.as_ref().unwrap().track(song).unwrap().title.to_string();
+    h.app.navigate(Route::Search);
+    h.app.search.query = title.clone();
+    let mut picked = 0;
+    for size in [egui::vec2(800.0, 360.0), egui::vec2(915.0, 412.0), egui::vec2(960.0, 540.0), egui::vec2(412.0, 915.0)] {
+        h.size = size;
+        h.settle();
+        // The song's row is below the top result.
+        while h.count(&title) < 2 || h.at(&title).y > size.y - 40.0 {
+            let from = egui::pos2(size.x * 0.5, size.y * 0.7);
+            h.drag(from, from - egui::vec2(0.0, 60.0));
+        }
+        h.run_for(300);
+        let more = egui::pos2(size.x - 40.0, h.at(&title).y + 10.0);
+        h.click_at(more, egui::PointerButton::Primary);
+        assert!(h.count("Play") == 1 && h.count("Play next") == 1, "{size:?}: the sheet starts at its top: {:?}", h.texts);
+        let small = layout::audit_targets(&h.ctx);
+        assert!(small.is_empty(), "{size:?}: {small:?}");
+
+        // Up to the last entry and back.
+        let fits = h.sees("Track info…");
+        assert_eq!(fits, size.y > 900.0, "{size:?}");
+        if !fits {
+            let from = h.at("Add to queue");
+            h.drag(from, from - egui::vec2(0.0, 500.0));
+            h.run_for(300);
+            assert!(h.sees("Track info…") && h.sees("Rate"), "{size:?}: scrolled to the end: {:?}", h.texts);
+            assert!(h.app.playback.track.is_none(), "a drag picks nothing");
+            let from = h.at("Track info…");
+            h.drag(from, from + egui::vec2(0.0, 500.0));
+            h.run_for(300);
+        }
+        h.click("Add to playlist");
+        assert_eq!(h.texts.iter().filter(|(t, _)| t.starts_with("Made later")).count(), picked, "{size:?}: every playlist is in the menu");
+        h.click("Pocket mix");
+        picked += 1;
+        if picked > 1 {
+            h.click("Add anyway");
+        }
+        assert_eq!(h.rows(id).len(), picked, "{size:?}");
+        assert!(!h.sees("Add to queue"), "{size:?}: the sheet closed");
+        h.create(&format!("Made later {picked}"), &[]);
+        h.app.banner = None;
+    }
+    assert_eq!(h.rows(id), [song; 4]);
+}
+
 #[test]
 fn a_mixed_playlist_by_touch() {
     let _g = serial();
