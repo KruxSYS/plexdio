@@ -1,6 +1,6 @@
 //! Mock YouTube Music (InnerTube) for Plexdio's opt-in YouTube Music tab.
 //!
-//! Answers the few InnerTube calls Plexdio makes (`/youtubei/v1/{browse,search,player,visitor_id}`
+//! Answers the few InnerTube calls Plexdio makes (`/youtubei/v1/{browse,search,next,player,visitor_id}`
 //! and `/youtubei/v1/account/account_menu`) with a small synthetic catalogue in the same response
 //! shapes the real service sent in December 2026 (see the trimmed live samples in
 //! `crates/plexdio/tests/fixtures/ytm/`). Point Plexdio at it with `--ytm-url http://HOST:PORT`:
@@ -281,6 +281,7 @@ pub fn route(
             let resp = match rest {
                 ["browse"] => browse(&base, &req, signed_in),
                 ["search"] => search(&base, &req, signed_in),
+                ["next"] => next(&base, &req),
                 ["player"] => return Some(player(st, &base, &req, headers)),
                 ["account", "account_menu"] => account_menu(signed_in),
                 ["visitor_id"] => Some(json!({})),
@@ -408,6 +409,32 @@ fn song_row(base: &str, i: usize, album_page: bool) -> Value {
         "fixedColumns": [{ "musicResponsiveListItemFixedColumnRenderer": { "text": runs(&duration(s.secs)) } }],
         "playlistItemData": { "videoId": s.id },
     } })
+}
+
+/// A song's radio: the watch queue with the song first, then the others (no Related tab).
+fn next(base: &str, req: &Value) -> Option<Value> {
+    let first = song_by_id(req.get("videoId")?.as_str()?)?;
+    let rows: Vec<Value> = std::iter::once(first)
+        .chain(SONGS.iter().filter(|s| s.id != first.id))
+        .map(|s| {
+            let a = &ARTISTS[s.artist];
+            let mut by = vec![browse_run(a.name, a.id, "MUSIC_PAGE_TYPE_ARTIST")];
+            if let Some(al) = s.album.map(|x| &ALBUMS[x]) {
+                by.push(json!({ "text": " • " }));
+                by.push(browse_run(al.title, al.id, "MUSIC_PAGE_TYPE_ALBUM"));
+            }
+            json!({ "playlistPanelVideoRenderer": {
+                "title": runs(s.title),
+                "longBylineText": { "runs": by },
+                "thumbnail": thumb(base, s.album.map(|x| ALBUMS[x].id).unwrap_or(s.id), false)["musicThumbnailRenderer"]["thumbnail"],
+                "lengthText": runs(&duration(s.secs)),
+                "videoId": s.id,
+            } })
+        })
+        .collect();
+    Some(json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": { "watchNextTabbedResultsRenderer": { "tabs": [
+        { "tabRenderer": { "title": "Up next", "content": { "musicQueueRenderer": { "content": { "playlistPanelRenderer": { "contents": rows } } } } } }
+    ] } } } } }))
 }
 
 fn artist_row(base: &str, i: usize) -> Value {

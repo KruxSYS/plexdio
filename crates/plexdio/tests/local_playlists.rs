@@ -154,12 +154,17 @@ impl Harness {
     /// The "+" (Add to playlist) button of a playlist page: the last of the small ones after the
     /// big Play button (Shuffle, Add to queue, Add to playlist).
     fn click_page_plus(&mut self) {
+        self.click_page_button(2);
+    }
+
+    /// The `n`th small button after a page's big Play button.
+    fn click_page_button(&mut self, n: usize) {
         let rects = self.widgets();
         let play = rects.iter().find(|r| (r.width() - 46.0).abs() < 1.0 && (r.height() - 46.0).abs() < 1.0).expect("the Play button");
         let mut small: Vec<&egui::Rect> = rects.iter().filter(|r| (r.width() - 30.0).abs() < 1.0 && (r.center().y - play.center().y).abs() < 12.0 && r.left() > play.right()).collect();
         small.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        let plus = small[2].center();
-        self.click_at(plus, egui::PointerButton::Primary);
+        let button = small[n].center();
+        self.click_at(button, egui::PointerButton::Primary);
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&PlexdioApp) -> bool) {
@@ -1223,4 +1228,130 @@ fn downloads_of_a_playlist_deleted_from_another_library_go_on_return() {
     h.until("the next download", |_| downloads() == [p[2]] && recorded(mockplex::MUSIC_SECTION) == [p[2]]);
     h.app.act(UiAction::SetOffline(vec![(PinKind::Playlist, next)], false));
     h.until("the removal", |_| downloads().is_empty());
+}
+
+/// The ways into the New playlist dialog that `new_playlist_asks_where_and_preselects_what_fits`
+/// leaves out: a selection of several songs, and a mix made from a YouTube song.
+#[test]
+fn a_selection_and_a_mix_reach_the_new_playlist_dialog() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("waysin", &mock);
+    let p = plex(&h);
+    let title = |h: &Harness, id: i64| h.app.library.as_ref().unwrap().track(id).unwrap().title.to_string();
+    let select_all = |h: &mut Harness| {
+        h.events.push(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+        h.settle();
+    };
+
+    // Plex songs only: the server is preselected, this device can be chosen.
+    h.app.navigate(Route::Playlist(PL));
+    h.settle();
+    select_all(&mut h);
+    let row = h.at(&title(&h, p[1]));
+    h.click_at(row, egui::PointerButton::Secondary);
+    assert!(h.sees("5 tracks selected"));
+    h.click("Add to playlist");
+    h.click("New playlist…");
+    assert!(h.sees("With 5 tracks") && h.sees("Saved on your Plex server"));
+    h.click("On this device");
+    h.type_text("Selected");
+    h.click("Create");
+    let id = local_id(&h, "Selected").expect("created on this device");
+    assert_eq!(h.rows(id), p);
+
+    // With a YouTube song among them: this device.
+    h.app.act(UiAction::AddToPlaylist(id, vec![raw_id("ytMockSong1")]));
+    h.app.navigate(Route::Playlist(id));
+    h.settle();
+    select_all(&mut h);
+    let row = h.at(&title(&h, p[1]));
+    h.click_at(row, egui::PointerButton::Secondary);
+    h.click("Add to playlist");
+    h.click("New playlist…");
+    assert!(h.sees("With 6 tracks") && h.sees("Kept only on this device"));
+    h.type_text("Selected, mixed");
+    h.click("Create");
+    assert_eq!(h.rows(local_id(&h, "Selected, mixed").unwrap()), h.rows(id));
+
+    // YouTube Music's Home offers a mix of what is playing.
+    h.app.act(UiAction::Play(vec![raw_id("ytMockSong2")], 0));
+    h.until("playback", |a| a.playback.track.is_some());
+    h.app.navigate(Route::YouTube(YtTab::Home));
+    h.size.y = 3000.0;
+    let end = Instant::now() + Duration::from_secs(20);
+    while !h.sees("Save mix as playlist") {
+        assert!(Instant::now() < end, "no mix");
+        h.run_for(50);
+    }
+    let count: usize = h.texts.iter().find_map(|(t, _)| t.strip_prefix("Play mix (")?.strip_suffix(')')?.parse().ok()).expect("the size of the mix");
+    h.click("Save mix as playlist");
+    assert!(h.sees(&format!("With {count} tracks")) && h.sees("Kept only on this device"));
+    h.type_text("My mix");
+    h.click("Create");
+    let mix = h.rows(local_id(&h, "My mix").expect("created on this device"));
+    assert_eq!(mix.len(), count);
+    assert!(mix.iter().all(|id| *id < 0), "YouTube songs stay YouTube songs");
+    assert_eq!(playlist_writes(&mock), 0);
+}
+
+/// The + of an album and a mix page adds all its songs to a playlist on this device, from either
+/// source, and asks about the ones it has.
+#[test]
+fn whole_album_and_mix_pages_are_added() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("pages", &mock);
+    let id = h.create("Pages", &[]);
+    let lib = h.app.library.as_ref().unwrap();
+    let album = lib.albums.iter().map(|a| a.id).find(|a| *a > 0 && lib.album_track_ids(*a).len() > 1).unwrap();
+    let songs = lib.album_track_ids(album);
+    h.app.navigate(Route::Album(album));
+    h.settle();
+    // Shuffle, Start radio, Add to queue, Add to playlist.
+    h.click_page_button(3);
+    h.click("Pages");
+    assert_eq!(h.rows(id), songs);
+
+    // A "Made for you" mix.
+    let mix = h.app.mixes.list.iter().find(|m| m.ids.len() > 1).expect("a mix").clone();
+    h.app.navigate(Route::Mix(mix.key.clone()));
+    h.settle();
+    h.click_page_plus();
+    h.click("Pages");
+    if h.sees("already in the playlist") {
+        h.click("Add anyway");
+    }
+    let mut want = [songs, mix.ids.clone()].concat();
+    assert_eq!(h.rows(id), want);
+
+    // A YouTube album.
+    let y = raw_id("ytMockSong1");
+    let album = h.app.library.as_ref().unwrap().track(y).unwrap().album_id;
+    h.app.navigate(Route::Album(album));
+    h.until("the album", |a| !a.library.as_ref().unwrap().album_track_ids(album).is_empty());
+    h.run_for(300);
+    let songs = h.app.library.as_ref().unwrap().album_track_ids(album);
+    assert!(songs.contains(&y) && songs.iter().all(|s| *s < 0), "{songs:?}");
+    h.click_page_plus();
+    h.click("Pages");
+    want.extend(&songs);
+    assert_eq!(h.rows(id), want);
+
+    // Again: YouTube songs are known as duplicates, like Plex ones. With nothing new there is
+    // nothing to skip to.
+    h.click_page_plus();
+    h.click("Pages");
+    assert!(h.sees("These songs are already in the playlist.") && !h.sees("Skip duplicates"));
+    h.click("Cancel");
+    assert_eq!(h.rows(id), want);
+    let new = raw_id("ytMockSong6");
+    assert!(!want.contains(&new));
+    h.app.act(UiAction::AddToPlaylist(id, vec![y, new]));
+    h.settle();
+    assert!(h.sees("1 of these 2 songs are already in the playlist."));
+    h.click("Skip duplicates");
+    want.push(new);
+    assert_eq!(h.rows(id), want);
+    assert_eq!(playlist_writes(&mock), 0);
 }
