@@ -1400,7 +1400,7 @@ fn casting_a_mixed_playlist_plays_its_plex_songs() {
         k.state == "playing" && k.queue.get(k.index) == Some(&(id as u64))
     };
     h.until("the player", |_| playing(&mock, p[0]));
-    assert_eq!(queues(&mock), [plex_only.clone()], "no YouTube id is sent to the server");
+    assert_eq!(queues(&mock), std::slice::from_ref(&plex_only), "no YouTube id is sent to the server");
     // The queue shown is still the whole one.
     h.until("the player's state", |a| a.playback.track.as_ref().is_some_and(|t| t.id == p[0]));
     assert_eq!(h.app.playback.queue.iter().map(|q| q.info.id).collect::<Vec<_>>(), ids);
