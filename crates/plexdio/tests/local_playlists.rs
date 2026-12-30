@@ -32,17 +32,114 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 struct Harness {
     ctx: egui::Context,
     app: PlexdioApp,
+    events: Vec<egui::Event>,
+    /// Every text on screen in the last frame, and where.
+    texts: Vec<(String, egui::Rect)>,
 }
 
 impl Harness {
+    fn new(ctx: egui::Context, app: PlexdioApp) -> Self {
+        Self { ctx, app, events: Vec::new(), texts: Vec::new() }
+    }
+
     fn frame(&mut self) {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))),
+            events: std::mem::take(&mut self.events),
             ..Default::default()
         };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.ui(ui));
         out.textures_delta.clear();
+        fn collect(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let r = t.visual_bounding_rect();
+                    if clip.contains(r.center()) {
+                        out.push((t.galley.text().to_string(), r));
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, clip, out)),
+                _ => {}
+            }
+        }
+        self.texts.clear();
+        for s in &out.shapes {
+            collect(&s.shape, s.clip_rect, &mut self.texts);
+        }
+    }
+
+    /// A few frames, for layouts, menus and dialogs to settle.
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn sees(&self, text: &str) -> bool {
+        self.texts.iter().any(|(t, _)| t.contains(text))
+    }
+
+    fn count(&self, text: &str) -> usize {
+        self.texts.iter().filter(|(t, _)| t == text).count()
+    }
+
+    /// Where `text` was drawn last (the topmost, when it is there more than once).
+    fn at(&self, text: &str) -> egui::Pos2 {
+        let hit = self.texts.iter().rev().find(|(t, _)| t == text);
+        hit.unwrap_or_else(|| panic!("no “{text}” on screen: {:?}", self.texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center()
+    }
+
+    fn button(&mut self, pos: egui::Pos2, button: egui::PointerButton, pressed: bool) {
+        self.events.extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }]);
+        self.frame();
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
+        self.events.push(egui::Event::PointerMoved(pos));
+        self.frame();
+        self.button(pos, button, true);
+        self.button(pos, button, false);
+        self.settle();
+    }
+
+    fn click(&mut self, text: &str) {
+        self.click_at(self.at(text), egui::PointerButton::Primary);
+    }
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        self.button(from, egui::PointerButton::Primary, true);
+        for i in 1..=8 {
+            self.events.push(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 8.0)));
+            self.frame();
+        }
+        self.button(to, egui::PointerButton::Primary, false);
+        self.settle();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.events.push(egui::Event::Text(text.into()));
+        self.settle();
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        self.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        self.settle();
+    }
+
+    /// The "+" (Add to playlist) button of a playlist page: the last of the small ones after the
+    /// big Play button (Shuffle, Add to queue, Add to playlist).
+    fn click_page_plus(&mut self) {
+        let rects: Vec<egui::Rect> = self.ctx.viewport(|vp| {
+            let w = &vp.prev_pass.widgets;
+            w.layer_ids().flat_map(|l| w.get_layer(l)).filter(|r| r.sense.interactive()).map(|r| r.rect).collect()
+        });
+        let play = rects.iter().find(|r| (r.width() - 46.0).abs() < 1.0 && (r.height() - 46.0).abs() < 1.0).expect("the Play button");
+        let mut small: Vec<&egui::Rect> = rects.iter().filter(|r| (r.width() - 30.0).abs() < 1.0 && (r.center().y - play.center().y).abs() < 12.0 && r.left() > play.right()).collect();
+        small.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        let plus = small[2].center();
+        self.click_at(plus, egui::PointerButton::Primary);
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&PlexdioApp) -> bool) {
@@ -118,7 +215,7 @@ fn open(config: Config, home: &PathBuf, mock: &MockServer) -> Harness {
     let ctx = egui::Context::default();
     let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
     let app = PlexdioApp::new(&ctx, config, opts, store);
-    let mut h = Harness { ctx, app };
+    let mut h = Harness::new(ctx, app);
     sign_in(&mut h, mock);
     h
 }
@@ -466,4 +563,173 @@ fn a_newer_file_and_a_failed_save_lose_nothing() {
     std::fs::remove_dir(&tmp).unwrap();
     h.app.act(UiAction::AddToPlaylist(id, vec![p[2]]));
     assert_eq!(stored("Solid").len(), 3);
+}
+
+/// The playlist on this device called `title`.
+fn local_id(h: &Harness, title: &str) -> Option<i64> {
+    h.app.library.as_ref().unwrap().local.iter().find(|v| &*v.playlist.title == title).map(|v| v.playlist.id)
+}
+
+#[test]
+fn new_playlist_asks_where_and_preselects_what_fits() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("dialog", &mock);
+    let p = plex(&h);
+
+    // The Playlists page: the server is preselected, as before.
+    h.click("+  New playlist");
+    assert!(h.sees("Saved on your Plex server"));
+    h.click("On this device");
+    assert!(h.sees("Kept only on this device"));
+    h.type_text("From the page");
+    h.click("Create");
+    let id = local_id(&h, "From the page").expect("created on this device");
+    assert_eq!(h.app.route, Route::Playlist(id), "opened");
+    assert!(h.sees("This playlist is empty") && h.sees("Plex and YouTube Music songs can be mixed"));
+    assert!(h.sees("On this device · 0 tracks"));
+
+    // With a YouTube song: this device. Enter creates it.
+    let y = raw_id("ytMockSong1");
+    h.app.act(UiAction::NewPlaylist(vec![p[0], y]));
+    h.settle();
+    assert!(h.sees("With 2 tracks") && h.sees("Kept only on this device"));
+    h.type_text("With YouTube");
+    h.key(egui::Key::Enter);
+    let id = local_id(&h, "With YouTube").expect("created on this device");
+    assert_eq!(h.rows(id), [p[0], y]);
+    assert_eq!(playlist_writes(&mock), 0);
+
+    // Plex songs only: the server, and it goes there.
+    h.app.act(UiAction::NewPlaylist(vec![p[0]]));
+    h.settle();
+    assert!(h.sees("Saved on your Plex server"));
+    h.type_text("On Plex");
+    h.click("Create");
+    h.until("the server's playlist", |a| a.library.as_ref().unwrap().playlists.iter().any(|p| &*p.title == "On Plex"));
+    assert_eq!(playlist_writes(&mock), 1);
+
+    // Offline: the server is greyed out and says why.
+    assert!(h.app.enter_offline("test"));
+    h.until("the cached library", |a| a.library.as_ref().is_some_and(|l| !l.is_empty()));
+    h.app.act(UiAction::NewPlaylist(vec![p[0]]));
+    h.settle();
+    assert!(h.sees("Kept only on this device") && h.sees("Your Plex server isn't connected."));
+    h.click("Plex server");
+    assert!(h.sees("Kept only on this device"), "the click did nothing");
+    h.type_text("Offline");
+    h.click("Create");
+    assert!(local_id(&h, "Offline").is_some());
+    assert_eq!(playlist_writes(&mock), 1);
+}
+
+#[test]
+fn a_locked_file_leaves_the_server_as_the_only_place() {
+    let _g = serial();
+    let mock = mock();
+    let _ = std::fs::remove_dir_all(home("locked"));
+    std::fs::create_dir_all(home("locked").join("config")).unwrap();
+    std::fs::write(home("locked").join("config/local_playlists.json"), r#"{"version": 2}"#).unwrap();
+    let mut h = open(config(), &home("locked"), &mock);
+    h.app.banner = None;
+    h.app.navigate(Route::Playlists);
+    h.settle();
+    assert!(h.sees("saved by a newer version"), "the page says so for good");
+    h.click("+  New playlist");
+    h.click("On this device");
+    assert!(h.sees("Saved on your Plex server"));
+}
+
+#[test]
+fn add_to_playlist_menus_tell_the_two_apart() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("menu", &mock);
+    let p = plex(&h);
+    let id = h.create("Desk mix", &[raw_id("ytMockSong1")]);
+    h.app.navigate(Route::Playlist(PL));
+    h.settle();
+    let title = |h: &Harness, id: i64| h.app.library.as_ref().unwrap().track(id).unwrap().title.to_string();
+
+    // A row's right-click menu.
+    let row = h.at(&title(&h, p[1]));
+    h.click_at(row, egui::PointerButton::Secondary);
+    h.click("Add to playlist");
+    h.settle();
+    assert!(h.count("On this device") == 1 && h.count("Plex server") == 1);
+    assert!(h.at("On this device").y < h.at("Desk mix").y && h.at("Desk mix").y < h.at("Plex server").y);
+    h.click("Desk mix");
+    assert_eq!(h.rows(id), [raw_id("ytMockSong1"), p[1]]);
+
+    // The page's +: the whole playlist, in its order. One song is in it already.
+    h.click_page_plus();
+    h.click("Desk mix");
+    assert!(h.sees("1 of these 5 songs are already in the playlist."));
+    h.click("Skip duplicates");
+    assert_eq!(h.rows(id), [raw_id("ytMockSong1"), p[1], p[0], p[2], p[3], p[4]]);
+    assert!(h.sees("Added 4 songs to “Desk mix”."));
+    h.click_page_plus();
+    h.click("Desk mix");
+    h.click("Add anyway");
+    assert_eq!(h.rows(id).len(), 11);
+    assert_eq!(playlist_writes(&mock), 0);
+}
+
+#[test]
+fn badges_rename_drag_and_delete() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("pages", &mock);
+    let p = plex(&h);
+    let (y1, y2) = (raw_id("ytMockSong1"), raw_id("ytMockSong2"));
+    let id = h.create("Zebra crossing", &[p[0], y1, p[1], y2]);
+    let title = |h: &Harness, id: i64| h.app.library.as_ref().unwrap().track(id).unwrap().title.to_string();
+
+    h.app.navigate(Route::Playlists);
+    h.settle();
+    assert_eq!((h.count("On this device"), h.count("Zebra crossing")), (1, 1));
+    h.app.navigate(Route::Search);
+    h.app.search.query = "zebra".into();
+    h.settle();
+    assert!(h.sees("Playlist · On this device"), "the top result");
+    assert_eq!(h.count("On this device"), 1, "the card");
+    h.key(egui::Key::ArrowDown);
+    h.key(egui::Key::Enter);
+    assert_eq!(h.app.route, Route::Playlist(id));
+    h.settle();
+    assert!(h.sees("On this device · 4 tracks"));
+    assert_eq!(h.count("YouTube"), 2, "YouTube rows are labelled");
+
+    // Drag the last row (YouTube) onto the first (Plex).
+    let (from, to) = (h.at(&title(&h, y2)), h.at(&title(&h, p[0])));
+    h.drag(from, to);
+    assert_eq!(h.rows(id), [y2, p[0], y1, p[1]]);
+
+    h.app.act(UiAction::RenamePlaylist(id));
+    h.settle();
+    h.events.push(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    h.settle();
+    h.type_text("Aardvark");
+    h.click("Rename");
+    assert_eq!(local_id(&h, "Aardvark"), Some(id), "the same playlist");
+    assert_eq!(stored("Aardvark").len(), 4);
+
+    // Hidden songs are explained; with nothing left to show the page still says so.
+    h.app.set_ytm_enabled(false);
+    h.settle();
+    assert!(h.sees("2 songs are hidden: 2 need YouTube Music, which is off."));
+    let only_yt = {
+        h.app.act(UiAction::RemoveFromPlaylist(id, vec![0, 1]));
+        h.settle();
+        h.sees("They are still in the playlist")
+    };
+    assert!(only_yt);
+
+    h.app.act(UiAction::DeletePlaylist(id));
+    h.settle();
+    assert!(h.sees("“Aardvark” will be deleted from this device."));
+    h.click("Delete");
+    assert_eq!(local_id(&h, "Aardvark"), None);
+    assert_ne!(h.app.route, Route::Playlist(id));
+    assert_eq!(playlist_writes(&mock), 0);
 }

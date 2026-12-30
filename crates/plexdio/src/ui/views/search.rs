@@ -34,7 +34,8 @@ pub struct SearchState {
 pub enum Hit {
     Artist(usize),
     Album(usize),
-    Playlist(usize),
+    /// Playlist id.
+    Playlist(Id),
     Genre(usize),
     /// Position in the shown track list.
     Track(usize),
@@ -50,8 +51,9 @@ pub struct LocalResults {
     /// Track ids, best match first (capped).
     pub tracks: Vec<Id>,
     pub track_total: usize,
-    /// `lib.playlists` / `lib.genres` indices.
-    pub playlists: Vec<usize>,
+    /// Playlist ids (on this device and on the server).
+    pub playlists: Vec<Id>,
+    /// `lib.genres` indices.
     pub genres: Vec<usize>,
     /// The single best match, shown first as a big card.
     pub top: Option<Hit>,
@@ -98,8 +100,8 @@ fn top_hit(lib: &LibraryModel, out: &LocalResults, needle: &[char]) -> Option<Hi
     if let Some(&i) = out.albums.first() {
         consider(rank(&lib.albums[i].title, needle), 1, Hit::Album(i));
     }
-    if let Some(&i) = out.playlists.first() {
-        consider(rank(&lib.playlists[i].title, needle), 2, Hit::Playlist(i));
+    if let Some(p) = out.playlists.first().and_then(|id| lib.playlist(*id)) {
+        consider(rank(&p.title, needle), 2, Hit::Playlist(p.id));
     }
     if let Some(t) = out.tracks.first().and_then(|id| lib.track(*id)) {
         consider(rank(&t.title, needle), 3, Hit::Track(0));
@@ -179,7 +181,7 @@ fn search_local(lib: &LibraryModel, query: &str) -> LocalResults {
     }
     out.tracks = buckets.into_iter().flatten().collect();
 
-    let mut ranked: Vec<(u8, usize)> = (0..lib.playlists.len()).filter_map(|i| rank(&lib.playlists[i].title, &needle).map(|r| (r, i))).collect();
+    let mut ranked: Vec<(u8, Id)> = lib.user_playlists().filter_map(|p| rank(&p.title, &needle).map(|r| (r, p.id))).collect();
     ranked.sort_by_key(|p| p.0);
     out.playlists = ranked.into_iter().map(|p| p.1).collect();
     let mut ranked: Vec<(u8, usize)> = (0..lib.genres.len()).filter_map(|i| rank(&lib.genres[i].0, &needle).map(|r| (r, i))).collect();
@@ -220,10 +222,7 @@ fn activate(ctx: &mut ViewCtx, hit: Hit, tracks: &[Id], queue: bool) {
     let ids: Vec<Id> = match hit {
         Hit::Artist(i) => lib.artist_track_ids(lib.artists[i].id),
         Hit::Album(i) => lib.album_track_ids(lib.albums[i].id),
-        Hit::Playlist(i) => {
-            let p = &lib.playlists[i];
-            lib.playlist_rows(p).into_iter().map(|r| p.items[r]).collect()
-        }
+        Hit::Playlist(id) => lib.playlist(id).map(|p| lib.playlist_rows(p).into_iter().map(|r| p.items[r]).collect()).unwrap_or_default(),
         Hit::Genre(_) => Vec::new(),
         Hit::Track(k) => tracks.get(k).copied().into_iter().collect(),
     };
@@ -236,7 +235,7 @@ fn activate(ctx: &mut ViewCtx, hit: Hit, tracks: &[Id], queue: bool) {
     ctx.actions.push(match hit {
         Hit::Artist(i) => UiAction::Navigate(Route::Artist(lib.artists[i].id)),
         Hit::Album(i) => UiAction::Navigate(Route::Album(lib.albums[i].id)),
-        Hit::Playlist(i) => UiAction::Navigate(Route::Playlist(lib.playlists[i].id)),
+        Hit::Playlist(id) => UiAction::Navigate(Route::Playlist(id)),
         Hit::Genre(i) => UiAction::Navigate(Route::Genre(lib.genres[i].0.clone())),
         Hit::Track(k) => UiAction::Play(tracks.to_vec(), k),
     });
@@ -248,7 +247,10 @@ fn top_card(ui: &mut egui::Ui, ctx: &mut ViewCtx, hit: Hit, tracks: &[Id], marke
     let (thumb, title, kind, round): (Option<&str>, &str, String, bool) = match hit {
         Hit::Artist(i) => (lib.artists[i].thumb.as_deref(), &lib.artists[i].title, "Artist".into(), true),
         Hit::Album(i) => (lib.albums[i].thumb.as_deref(), &lib.albums[i].title, format!("Album · {}", lib.albums[i].artist), false),
-        Hit::Playlist(i) => (lib.playlists[i].composite.as_deref(), &lib.playlists[i].title, "Playlist".into(), false),
+        Hit::Playlist(id) => match lib.playlist(id) {
+            Some(p) => (p.composite.as_deref(), &p.title, playlist_badge(p).map_or("Playlist".into(), |b| format!("Playlist · {b}")), false),
+            None => return,
+        },
         Hit::Genre(i) => (None, &lib.genres[i].0, "Genre".into(), false),
         Hit::Track(k) => match tracks.get(k).and_then(|id| lib.track(*id)) {
             Some(t) => (t.thumb.as_deref(), &t.title, format!("Song · {}", t.display_artist()), false),
@@ -425,23 +427,24 @@ pub fn search_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, state: &mut SearchState
             if !results.playlists.is_empty() {
                 section(ui, "Playlists");
                 let mut open = None;
-                let subs: Vec<String> = results.playlists.iter().map(|&i| plural(lib.playlists[i].leaf_count as usize, "track", "tracks")).collect();
+                let lists: Vec<_> = results.playlists.iter().filter_map(|id| lib.playlist(*id)).collect();
+                let subs: Vec<String> = lists.iter().map(|p| plural(p.leaf_count as usize, "track", "tracks")).collect();
                 card_row(
                     ui,
                     ctx.art,
-                    results.playlists.len(),
+                    lists.len(),
                     false,
                     "search-playlists",
                     |i| {
-                        let p = &lib.playlists[results.playlists[i]];
-                        CardItem { badge: None, thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
+                        let p = lists[i];
+                        CardItem { badge: playlist_badge(p), thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
                     },
                     |i, r| {
-                        if section_marked(Hit::Playlist(results.playlists[i])) {
+                        if section_marked(Hit::Playlist(lists[i].id)) {
                             mark(r);
                         }
                         if r.clicked() {
-                            open = Some(lib.playlists[results.playlists[i]].id);
+                            open = Some(lists[i].id);
                         }
                     },
                 );

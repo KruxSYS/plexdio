@@ -3925,6 +3925,7 @@ impl PlexdioApp {
                 touch: if self.opts.layout == super::layout::LayoutMode::Touch { Some(&mut self.touch.view) } else { None },
                 overlay: &overlay_entries,
                 overlay_totals: &overlay_totals,
+                local_notice: self.local.notice(),
             };
             use super::views::{detail, library, search};
             // Touch: pages with a header over a track list scroll as a whole (the header would
@@ -4812,14 +4813,14 @@ fn playlist_place(ui: &mut egui::Ui, local: &mut bool, no_server: Option<&str>, 
     } else if !*local && no_server.is_some() && no_local.is_none() {
         *local = true;
     }
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
+        let size = egui::vec2((ui.available_width() - ui.spacing().item_spacing.x) / 2.0, super::layout::target(ui, 32.0));
         for (value, label, off) in [(true, ON_THIS_DEVICE, no_local), (false, "Plex server", no_server)] {
-            ui.add_enabled_ui(off.is_none(), |ui| {
-                let size = egui::vec2(0.0, super::layout::target(ui, 0.0));
-                if ui.add(egui::Button::selectable(*local == value, label).min_size(size).corner_radius(theme::RADIUS)).clicked() {
-                    *local = value;
-                }
-            });
+            let (fill, border) = if *local == value { (theme::ACCENT_DIM, theme::ACCENT) } else { (theme::CARD, theme::LINE_2) };
+            let b = egui::Button::new(label).fill(fill).stroke(egui::Stroke::new(1.0, border)).corner_radius(theme::RADIUS).min_size(size);
+            if ui.add_enabled(off.is_none(), b).clicked() {
+                *local = value;
+            }
         }
     });
     let about = match (*local, has_yt) {

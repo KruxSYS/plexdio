@@ -216,12 +216,15 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
     let ids: Vec<Id> = crate::ytm::overlay::row_ids(p, ctx.overlay, &rows);
     let total: u64 = ids.iter().filter_map(|t| lib.track(*t)).map(|t| t.duration_ms as u64).sum();
     let yt = crate::ytm::catalog::is_yt(id);
+    let local = lib.local_view(id);
     let kind_label = if yt {
-        "YouTube Music · "
+        "YouTube Music · ".to_string()
+    } else if local.is_some() {
+        format!("{ON_THIS_DEVICE} · ")
     } else if p.smart {
-        "Smart playlist · "
+        "Smart playlist · ".to_string()
     } else {
-        ""
+        String::new()
     };
     let sub = format!("{kind_label}{} · {}", plural(ids.len(), "track", "tracks"), fmt_long_duration(total));
     hero(ui, ctx, Hero { thumb: p.composite.as_deref(), seed: &p.title, round: false, kind: "PLAYLIST", title: &p.title, sub: &sub });
@@ -270,8 +273,21 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         }
     }); }
     ui.add_space(8.0);
+    if let Some(text) = local.and_then(|v| v.hidden.describe()) {
+        ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).wrap());
+        ui.add_space(6.0);
+        if ids.is_empty() {
+            ui.label(RichText::new("They are still in the playlist and come back once they can be shown.").color(theme::TEXT_DIM));
+            return;
+        }
+    }
     if ids.is_empty() && !p.smart {
         let how = if ctx.is_touch() { "⋮ → Add to playlist" } else { "right-click → Add to playlist" };
+        if local.is_some() {
+            let text = format!("This playlist is empty. Add songs with {how}, or a whole album or playlist with the + on its page. Plex and YouTube Music songs can be mixed.");
+            ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).wrap());
+            return;
+        }
         ui.label(RichText::new(format!("This playlist is empty. Add songs with {how}.")).color(theme::TEXT_DIM));
         return;
     }
@@ -386,7 +402,7 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str, yt_home: 
                 plural(lib.artists.len(), "artist", "artists"),
                 plural(lib.albums.len(), "album", "albums"),
                 plural(lib.tracks.len(), "track", "tracks"),
-                plural(lib.playlists.len(), "playlist", "playlists")
+                plural(lib.playlists.len() + lib.local.len(), "playlist", "playlists")
             ))
             .color(theme::TEXT_DIM),
         );
@@ -439,21 +455,23 @@ pub fn home_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, greeting: &str, yt_home: 
             super::youtube::home_section(ui, ctx, yt_home);
         }
 
-        if !lib.playlists.is_empty() {
+        // Those on this device, then the server's.
+        let playlists: Vec<_> = lib.local.iter().map(|v| &v.playlist).take(12).chain(lib.playlists.iter().take(12)).collect();
+        if !playlists.is_empty() {
             section(ui, "Your playlists");
             card_row(
                 ui,
                 ctx.art,
-                lib.playlists.len().min(12),
+                playlists.len(),
                 false,
                 "home-playlists",
                 |i| {
-                    let p = &lib.playlists[i];
-                    CardItem { badge: None, thumb: p.composite.as_deref(), title: &p.title, subtitle: "Playlist", seed: &p.title }
+                    let p = playlists[i];
+                    CardItem { badge: playlist_badge(p), thumb: p.composite.as_deref(), title: &p.title, subtitle: "Playlist", seed: &p.title }
                 },
                 |i, r| {
                     if r.clicked() {
-                        open = Some(Route::Playlist(lib.playlists[i].id));
+                        open = Some(Route::Playlist(playlists[i].id));
                     }
                 },
             );

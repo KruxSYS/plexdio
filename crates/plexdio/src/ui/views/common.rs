@@ -1,7 +1,8 @@
 //! Shared building blocks for library views: routes, actions, the virtualised track table and
 //! the art card grids.
 
-use crate::library_model::{Id, LibraryModel};
+use crate::library_model::{Id, LibraryModel, Playlist};
+use crate::local_playlists::is_local;
 use crate::ui::art::{ArtCache, Shape};
 use crate::ui::icons::{self, Icon};
 use crate::ui::layout;
@@ -240,6 +241,8 @@ pub struct ViewCtx<'a> {
     /// YouTube songs (count, duration ms) each Plex playlist holds in its overlay, for the
     /// Playlists page's counts (empty while YouTube Music is off).
     pub overlay_totals: &'a std::collections::HashMap<Id, (u32, u64)>,
+    /// Why the playlists on this device could not be read, if so.
+    pub local_notice: Option<&'a str>,
 }
 
 /// What the touch layout's views share with the shell.
@@ -427,25 +430,34 @@ pub fn download_button(ui: &mut egui::Ui, ctx: &mut ViewCtx, pins: Vec<crate::ca
     }
 }
 
-/// "New playlist…" and every regular playlist (except `skip`, the one being shown); picking one
-/// adds `ids` to it. YouTube songs go in as the matching Plex track when there surely is one,
-/// otherwise into the playlist's overlay on this device (see `ytm::overlay`).
+/// "New playlist…" and every regular playlist (except `skip`, the one being shown), those on
+/// this device first; picking one adds `ids` to it. In a Plex playlist YouTube songs go in as the
+/// matching Plex track when there surely is one, otherwise into the playlist's overlay on this
+/// device (see `ytm::overlay`); a playlist on this device keeps them as they are.
 pub fn add_to_playlist_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], skip: Option<Id>) {
     ui.set_min_width(200.0);
     if ui.button("New playlist…").clicked() {
         ctx.actions.push(UiAction::NewPlaylist(ids.to_vec()));
         ui.close();
     }
-    let lists: Vec<&crate::library_model::Playlist> = ctx.lib.playlists.iter().filter(|p| !p.smart && Some(p.id) != skip).collect();
-    if lists.is_empty() {
+    let lists = ctx.lib.user_playlists().filter(|p| !p.smart && Some(p.id) != skip);
+    let (local, plex): (Vec<_>, Vec<_>) = lists.partition(|p| is_local(p.id));
+    if local.is_empty() && plex.is_empty() {
         return;
     }
     ui.separator();
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-        for p in lists {
-            if ui.button(&*p.title).clicked() {
-                ctx.actions.push(UiAction::AddToPlaylist(p.id, ids.to_vec()));
-                ui.close();
+        for (place, lists) in [(ON_THIS_DEVICE, local), ("Plex server", plex)] {
+            if lists.is_empty() {
+                continue;
+            }
+            ui.add_space(2.0);
+            ui.label(RichText::new(place).small().color(theme::TEXT_DIM));
+            for p in lists {
+                if ui.button(&*p.title).clicked() {
+                    ctx.actions.push(UiAction::AddToPlaylist(p.id, ids.to_vec()));
+                    ui.close();
+                }
             }
         }
     });
@@ -1016,9 +1028,18 @@ pub fn track_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id, ids: &[Id], row:
     }
 }
 
+/// The label on a playlist's card: where it is, when that is not the Plex server.
+pub fn playlist_badge(p: &Playlist) -> Option<&'static str> {
+    if crate::ytm::catalog::is_yt(p.id) {
+        Some("YouTube")
+    } else {
+        is_local(p.id).then_some(ON_THIS_DEVICE)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct CardItem<'a> {
-    /// A small label over the art's corner ("YouTube" on YouTube Music playlists).
+    /// A small label over the art's corner ("YouTube", "On this device").
     pub badge: Option<&'a str>,
     pub thumb: Option<&'a str>,
     pub title: &'a str,

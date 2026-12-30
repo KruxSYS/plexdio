@@ -760,10 +760,16 @@ pub fn playlists_view(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
         }
     });
     ui.add_space(8.0);
+    if let Some(n) = ctx.local_notice {
+        ui.add(egui::Label::new(RichText::new(n).color(theme::ERROR)).wrap());
+        ui.add_space(8.0);
+    }
     let lib = ctx.lib;
-    let all: Vec<&crate::library_model::Playlist> = lib.playlists.iter().collect();
+    let mut all: Vec<&crate::library_model::Playlist> = lib.user_playlists().collect();
+    // The server's are in this order already; those on this device go in between.
+    all.sort_by_cached_key(|p| p.title.to_ascii_lowercase());
     if all.is_empty() {
-        ui.label(RichText::new("No playlists in this library yet.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("No playlists yet.").color(theme::TEXT_DIM));
         return;
     }
     let subs: Vec<String> = all
@@ -775,6 +781,12 @@ pub fn playlists_view(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
                 } else {
                     "Playlist".into()
                 }
+            } else if let Some(v) = lib.local_view(p.id) {
+                let hidden = match v.hidden.total() {
+                    0 => String::new(),
+                    n => format!(" · {n} hidden"),
+                };
+                format!("{} · {}{hidden}", plural(p.items.len(), "track", "tracks"), fmt_long_duration(p.duration_ms))
             } else {
                 // Plex entries plus this device's YouTube entries, like the playlist page.
                 let (n, ms) = ctx.overlay_totals.get(&p.id).copied().unwrap_or((0, 0));
@@ -791,8 +803,7 @@ pub fn playlists_view(ui: &mut egui::Ui, ctx: &mut ViewCtx) {
         "playlists-grid",
         |i| {
             let p = all[i];
-            let badge = crate::ytm::catalog::is_yt(p.id).then_some("YouTube");
-            CardItem { badge, thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
+            CardItem { badge: playlist_badge(p), thumb: p.composite.as_deref(), title: &p.title, subtitle: &subs[i], seed: &p.title }
         },
         |i, r| {
             if r.clicked() {
