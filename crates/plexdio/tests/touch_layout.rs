@@ -9,8 +9,14 @@ use plexdio::ui::app::{LaunchOptions, PlexdioApp, Screen};
 use plexdio::ui::layout::{self, LayoutMode};
 use plexdio::ui::runner::UiApp;
 use plexdio::ui::views::common::{LibTab, Route, UiAction};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// The tests set `PLEXDIO_HOME`, which the whole process shares: one at a time.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct Harness {
     ctx: egui::Context,
@@ -114,6 +120,7 @@ impl Harness {
 
 #[test]
 fn every_touch_target_is_at_least_48_dp() {
+    let _g = serial();
     let home = std::env::temp_dir().join(format!("plexdio-touch-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::env::set_var("PLEXDIO_HOME", &home);
@@ -300,6 +307,7 @@ fn rest(h: &mut Harness) {
 /// sideways must scroll that row and not the page.
 #[test]
 fn swipes_on_home_rows_scroll_the_right_way() {
+    let _g = serial();
     let (mut h, _mock) = signed_in(egui::vec2(412.0, 915.0), "swipe");
     h.app.navigate(Route::Home);
     // egui scrolls by drag only once it has seen a touch device; on a phone that is long before
