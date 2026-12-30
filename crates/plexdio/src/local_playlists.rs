@@ -441,6 +441,8 @@ mod tests {
     }
 
     fn dir(name: &str) -> PathBuf {
+        // Test scaffolding: a folder of its own, with a random name.
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let d = std::env::temp_dir().join(format!("plexdio-local-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d

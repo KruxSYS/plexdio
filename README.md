@@ -109,6 +109,9 @@ Sound Scope:
 - **Playlist editing**: create, rename and delete playlists; *Add to playlist* from any song's
   right-click menu, the selection, or an album/mix/playlist page (with a prompt for songs
   already in it); remove songs and drag them into a new order. Smart playlists stay read-only.
+- **Playlists on this device**: a new playlist can live on this device instead of the Plex server,
+  and mix Plex and YouTube Music songs in one order. It is edited like any other, also offline,
+  and nothing is written to Plex or YouTube. See [Playlists on this device](#playlists-on-this-device).
 - **Multi-select**: click, `Ctrl`+click, `Shift`+click and `Ctrl+A` in any song list; a bar and
   the right-click menu play, queue, add to a playlist or remove the selection.
 - **Instant search**: in-memory, diacritic-folding prefix/substring search over artists,
@@ -313,7 +316,8 @@ uses the same profile folders as an installed copy, so existing users keep their
 button opens the download page. `PLEXDIO_HOME` still overrides everything for test runs. The mode
 is resolved in `paths.rs` (`paths::resolve`, unit-tested).
 
-**Backup:** quit Plexdio (tray → Quit) and copy `%APPDATA%\Plexdio` and, for play history, Ride
+**Backup:** quit Plexdio (tray → Quit) and copy `%APPDATA%\Plexdio` (settings, queue and the
+[playlists on this device](#playlists-on-this-device)) and, for play history, Ride
 scores and downloads, `%LOCALAPPDATA%\Plexdio\db` and `…\offline`; a portable copy is backed up by
 copying its folder. The sign-in is not part of a backup.
 
@@ -418,6 +422,8 @@ from the desktop build with `--touch` at phone sizes (the Android emulator runs 
 | ![Now Playing sheet with large art and a full set of transport controls](docs/touch-portrait-now-playing.png) | ![Landscape layout with a navigation rail and a two-column now playing sheet](docs/touch-landscape-now-playing.png) |
 | **Multi-select** | **Playlist editing** |
 | ![Multi-select with a selection bar](docs/touch-portrait-multi-select.png) | ![Playlist edit mode with drag handles](docs/touch-portrait-playlist-edit.png) |
+| **A playlist on this device, in Edit mode** | |
+| ![A playlist on this device with Plex and YouTube songs, remove buttons and drag handles](docs/touch-portrait-local-playlist.png) | |
 
 - A 64 dp bottom bar switches Home, Search, Library, Playlists and Settings; in landscape and on
   tablets (600 dp or wider) it becomes a 72 dp rail on the left.
@@ -431,6 +437,34 @@ from the desktop build with `--touch` at phone sizes (the Android emulator runs 
   412×915 and 915×412 against the mock server and fails on any smaller interactive rect or a row
   under 56 dp. Android always uses this layout; `--touch` or `PLEXDIO_TOUCH=1` on the desktop does
   the same for development and these screenshots.
+
+## Playlists on this device
+
+**New playlist** asks where it goes: **On this device** or **Plex server**. A playlist on this device
+is a file of Plexdio's own. It can hold Plex tracks and YouTube Music songs in any order, and creating,
+editing or playing it changes nothing on Plex or YouTube.
+
+| New playlist | A mixed playlist |
+|---|---|
+| ![New playlist dialog with the choice between On this device and Plex server](docs/local-playlist-new.png) | ![A playlist on this device: Plex songs and YouTube songs in turn, a YouTube song playing](docs/local-playlist-mixed.png) |
+| **Playlists page** | **Add to playlist** |
+| ![Playlists page: playlists on this device carry a badge](docs/local-playlists.png) | ![Add to playlist menu with the groups On this device and Plex server](docs/local-playlist-add.png) |
+
+- *On this device* is preselected when the songs include a YouTube song or the server can't be
+  reached; otherwise *Plex server* is.
+- Add songs, selections, albums, mixes or **whole playlists** (the **+** on their page), from Plex or
+  YouTube Music. A long YouTube playlist is loaded to its end first; if that fails, the message says
+  how many songs were added.
+- Rename, delete, remove and drag work as usual, offline too. Play, shuffle and the queue go straight
+  from one source to the other.
+- **Songs that can't be shown** (YouTube Music is off, they are on another server or in another
+  library, or they left your library) are hidden and skipped, but stay in the playlist at their place.
+  The page says how many and why.
+- **Download** keeps the playlist's Plex songs and follows your edits; YouTube songs are not downloaded.
+- They survive re-syncs, *Clear cache*, switching servers and signing out, but they are **only on this
+  device**: not synced and not on your server. They are in `local_playlists.json` in the config folder;
+  on Android, uninstalling the app deletes it. Where that is on each system and how to back it up:
+  [docs/youtube-music.md](docs/youtube-music.md#playlists-on-this-device).
 
 ## YouTube Music (optional)
 
@@ -456,7 +490,8 @@ default**, and with it off Plexdio makes no request to YouTube at all.
   between Made for you and Your playlists, loaded in the background.
 - **Playlists**: a YouTube song added to a Plex playlist goes in as the matching Plex track when
   there surely is one; otherwise it is kept on this device (`playlist_overlay.json`) and shown in
-  the playlist with a **YouTube** label.
+  the playlist with a **YouTube** label. A [playlist on this device](#playlists-on-this-device) keeps
+  YouTube songs as they are.
 - **Limits**: no offline downloads, ratings, radio, lyrics, or reporting to Plex for YouTube songs.
 
 Tested anonymously against the real service (pages, search, and a song resolved, downloaded and decoded);
@@ -488,6 +523,7 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Queue, shuffle/repeat, resume, timeline/scrobble/rating | ✅ tests + mock request log |
 | Radio page, autoplay, Home mixes, Fans also like | ✅ mock server (sonic on and off) + Wine |
 | Playlist editing (create/add/move/remove/rename/delete) | ✅ integration tests + Linux build against the mock |
+| Playlists on this device (mixed sources, offline edits, hidden songs, damaged/newer file, downloads) | ✅ unit and integration tests with the mock's request log + Linux build, desktop and touch |
 | Multi-select, library sorts/filters/jump bar, search keys | ✅ unit tests + Linux build against the mock |
 | Lyrics (LRC/TXT/JSON parsing, synced panel, cache) | ✅ unit tests + mock lyric streams |
 | Downloads (pins, resume, offline play, pending scrobbles) | ✅ integration tests + Linux build offline; download on Windows 11 VM |
@@ -722,6 +758,7 @@ crates/plexdio
   cache/             SQLite schema/db (+ migrations), full+delta sync, artwork disk cache,
                      offline downloads (pins, download worker)
   library_model.rs   compact in-memory indexes (interned Arc<str>) for lists and search
+  local_playlists.rs playlists on this device: the file, its edits, what a library shows of it
   audio/             source (progressive download, range resume/seek), symphonia decoder,
                      mixer (gapless/crossfade), gain, 10-band equaliser, sinks (cpal / null),
                      sample tap for the visualiser
@@ -857,7 +894,7 @@ line means and how to clear the audio cache by hand.
 ## Testing
 
 ```sh
-cargo test --workspace                                  # 308 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
+cargo test --workspace                                  # 425 tests: parsing, sync, audio, EQ, queue, playlists, downloads, cast, Ride, ...
 cargo test --workspace --target x86_64-pc-windows-gnu   # same suite under Wine
 cargo test -p plexdio --test touch_layout               # touch mode at 412×915 and 915×412, 48 dp audit
 semgrep scan --config p/default --metrics off crates     # 0 findings

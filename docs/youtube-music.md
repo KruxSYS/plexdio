@@ -1,8 +1,9 @@
 # YouTube Music in Plexdio
 
 Plexdio can show YouTube Music as a tab next to your Plex library. YouTube songs play in the
-same queue as Plex songs and can be added to your Plex playlists. **It is off by default**: with it
-off there is no tab, no badge, no background thread and no request to YouTube at all.
+same queue as Plex songs and can be added to playlists, on your Plex server or
+[on this device](#playlists-on-this-device). **It is off by default**: with it off there is no tab, no
+background thread and no request to YouTube at all.
 
 ![The YouTube Music tab: shelves of songs, albums and playlists in Plexdio's own layout](youtube-music.png)
 
@@ -109,6 +110,68 @@ cached songs.
 `<cache>` is `%LOCALAPPDATA%\Plexdio` on Windows (`Data\cache` for the portable zip),
 `~/.cache/Plexdio` on Linux, and the app's private storage on Android.
 
+## Playlists on this device
+
+![A playlist on this device: Plex songs and YouTube songs in turn](local-playlist-mixed.png)
+
+A playlist on this device mixes Plex tracks and YouTube Music songs in one order. It is a file of
+Plexdio's own: creating, editing and playing it writes nothing to Plex or YouTube.
+
+**Making one.** *New playlist* (on the Playlists page, in every **Add to playlist** menu, and for
+*Save mix as playlist*) asks for the place: **On this device** or **Plex server**. The first is
+preselected when the songs include a YouTube song or the server can't be reached. *Plex server* is
+greyed out while there is no connection to it.
+
+**Adding songs.** In Add to playlist, the playlists are grouped under *On this device* and *Plex
+server*. A YouTube song **stays a YouTube song** here, also when your Plex library has it (only Plex
+playlists [swap it for the Plex track](#youtube-songs-in-plex-playlists)). The **+** on an album, mix or
+playlist page adds all its songs in the order shown. A YouTube playlist longer than its first page
+(100 songs) is loaded to its end first, up to about 6,000 songs. If a page can't be loaded, what is
+there is added and the message says so: "Only the first 200 songs of “…” could be loaded." Press **+**
+again to retry.
+
+**Editing.** Rename, delete, remove and drag work as in other playlists, across both sources, without
+a connection too. Each edit is saved at once; if it can't be saved, a message says so and the
+playlist stays as it was.
+
+**Songs that can't be shown** are hidden and skipped when playing. They stay in the playlist at their
+exact position, also while you edit the rest, and come back once they can be shown. The page says how
+many are hidden and why:
+
+| Reason | Comes back when |
+|---|---|
+| YouTube Music is off | you switch it on (until then nothing is asked of YouTube, covers included) |
+| on another Plex server | you open that server |
+| in another library on this server | you open that library |
+| no longer in your Plex library | the same track is in the library again |
+
+**Downloads.** *Download* keeps the playlist's Plex songs offline and follows your edits. YouTube songs
+are never downloaded.
+
+### `local_playlists.json`
+
+All playlists on this device are in one file in Plexdio's config folder:
+
+| Install | File |
+|---|---|
+| Windows (installed or standalone exe) | `%APPDATA%\Plexdio\local_playlists.json` |
+| Windows portable | `<Plexdio folder>\Data\config\local_playlists.json` |
+| Linux | `~/.config/Plexdio/local_playlists.json` |
+| Android | the app's private storage (not reachable without root) |
+| `PLEXDIO_HOME` set | `$PLEXDIO_HOME/config/local_playlists.json` |
+
+It survives restarts, re-syncs, *Clear cache*, switching servers or libraries, and signing out.
+
+- **Back it up** by copying the file while Plexdio is closed; to restore it, put it back the same way.
+  Playlists on this device are not synced and not on your server, so other devices don't have them.
+  **On Android, uninstalling Plexdio (or clearing its data) deletes them**, and the app has no export.
+- Plex tracks are stored by server and rating key, so a restored file works with the same Plex server.
+  If the server's library was built anew, its tracks have new keys and the old entries stay hidden.
+- It is written atomically (a temporary file, then a rename). A file that can't be read is set aside as
+  `local_playlists.json.bad` (`.bad2`, … if there is one already), and Plexdio says so. A file from a
+  **newer version** of Plexdio is left untouched, and playlists on this device can't be created or
+  changed until Plexdio is updated.
+
 ## YouTube songs in Plex playlists
 
 ![A Plex playlist with a YouTube song between Plex songs](youtube-music-playlist.png)
@@ -125,9 +188,9 @@ cached songs.
 The playlist page shows both merged, with the YouTube songs labelled **YouTube**, and **Play**
 plays them in that order. You can remove and drag YouTube songs like the others (that only changes
 the overlay); Plex songs are still edited on the server, and the YouTube songs stay where you see
-them. **New playlist** from YouTube songs creates the Plex playlist (with the matched songs) plus
-its overlay. Your YouTube Music playlists are listed on the Playlists page with a **YouTube**
-badge; they are read-only.
+them. **New playlist** → *Plex server* from YouTube songs creates the Plex playlist (with the
+matched songs) plus its overlay. Existing playlists with an overlay stay as they are; they are not
+turned into playlists on this device.
 
 ### `playlist_overlay.json`
 
@@ -160,22 +223,23 @@ YouTube songs are not Plex songs, so these Plex features don't apply to them:
 - **Nothing is reported to Plex.** No timeline (Now Playing on the server), no scrobble, no play
   count, no local play history. The Plex song before a YouTube song is reported as stopped.
 - **No lyrics** (the lyrics panel says there are none).
-- **A queue restored at startup leaves out its YouTube songs** (songs kept in a Plex playlist's
-  overlay are an exception: they are back as soon as the playlist is).
+- **A queue restored at startup leaves out its YouTube songs** (songs in a playlist on this device or
+  kept in a Plex playlist's overlay are an exception: they are back as soon as the playlist is).
 - The row menu of a YouTube song has Play, Play next, Add to queue, Add to playlist and Track
   info.
 
 ## For developers
 
 - Code: `crates/plexdio/src/ytm/` (client, parse, stream, catalog, matcher, overlay, service) and
-  `ui/app/ytm.rs`, `ui/app/overlay.rs`, `ui/views/youtube.rs`.
+  `ui/app/ytm.rs`, `ui/app/overlay.rs`, `ui/views/youtube.rs`. Playlists on this device:
+  `local_playlists.rs` (file, edits, what a library shows) and `ui/app/local.rs`.
 - Mock: `mockplex` serves `/youtubei/v1/{browse,search,player,visitor_id}` and `/ytm/…` streams
   and covers. Start Plexdio with `--ytm-url http://HOST:PORT` (or `PLEXDIO_YTM_URL`). Fault flags:
   `--ytm-bad-video ID`, `--ytm-no-140 ID`, `--ytm-dead-client NAME`. The mock still has a
   signed-in library for its own tests; its call log (`YtFaults::calls`) marks any call that carried
   a cookie, which the app's tests use to check that no call ever does.
 - Tests: `tests/ytm_client.rs` (includes two live tests: `cargo test -p plexdio --test
-  ytm_client -- --ignored`), `ytm_settings.rs`, `ytm_tab.rs`, `ytm_merge.rs`, plus unit tests in
+  ytm_client -- --ignored`), `ytm_settings.rs`, `ytm_tab.rs`, `ytm_merge.rs`, `local_playlists.rs`, plus unit tests in
   `ytm/*` and the engine's `youtube` tests.
 - Live response samples (trimmed, redacted) for the parser tests are in
   `crates/plexdio/tests/fixtures/ytm/`; `tools/ytm/` has the probe scripts that captured them.

@@ -405,6 +405,13 @@ fn plays_through_plex_youtube_and_plex() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(order, ids);
+
+    // The queue is back after a restart, YouTube song included.
+    h.app.on_exit();
+    drop(h);
+    let mut h = open(Config::load(), &home("play"), &mock);
+    h.until("the saved queue", |a| !a.playback.queue.is_empty());
+    assert_eq!(h.app.playback.queue.iter().map(|q| q.info.id).collect::<Vec<_>>(), ids);
 }
 
 #[test]

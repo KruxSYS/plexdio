@@ -10,6 +10,27 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+### Added
+
+- **Playlists on this device**, mixing Plex and YouTube Music songs in one order. *New playlist* now
+  asks where it goes: *On this device* or *Plex server*. A playlist on this device can be created,
+  edited and played without changing anything on Plex or YouTube, also offline; a YouTube song stays a
+  YouTube song in it. They carry an *On this device* badge on the Playlists page, on Home and in
+  search, and have their own group in every *Add to playlist* menu. Songs that can't be shown (YouTube
+  Music is off, another server or library is open) are hidden, not lost. *Download* keeps their Plex
+  songs. They are only on this device: the
+  [guide](https://github.com/KruxSYS/plexdio/blob/main/docs/youtube-music.md#playlists-on-this-device)
+  says where the file is and how to back it up.
+
+### Changed
+
+- **Adding a whole YouTube playlist** takes all of it: songs not loaded yet are fetched first, and if
+  that fails, the message says how many were added. Before, only the songs loaded so far were added.
+
+### Fixed
+
+- After switching libraries, YouTube Music's Home stayed blank until the next start.
+
 ## [0.6.0] - 2026-12-16
 
 YouTube Music remembers what you played and suggests more. For Windows, Linux and Android.
