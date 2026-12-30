@@ -549,6 +549,47 @@ fn songs_of_another_server_or_library_are_hidden_not_lost() {
     assert_eq!(stored("Both").len(), 4);
 }
 
+/// Playlists on this device and YouTube Music don't come from the Plex library, so an empty one
+/// doesn't take their pages away.
+#[test]
+fn an_empty_library_leaves_playlists_on_this_device_and_youtube() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("empty", &mock);
+    let p = plex(&h);
+    let (y1, y2) = (raw_id("ytMockSong1"), raw_id("ytMockSong2"));
+    let id = h.create("Road trip", &[p[0], y1, p[1]]);
+
+    h.open_library("mock-server-0001", "Empty Music");
+    assert!(h.app.library.as_ref().unwrap().is_empty());
+    h.app.navigate(Route::Playlists);
+    h.settle();
+    assert!(h.count("Road trip") == 1 && h.count("On this device") == 1, "{:?}", h.texts);
+    h.click("Road trip");
+    assert_eq!(h.rows(id), [y1]);
+    assert!(h.sees("Harbour Lights") && h.sees("2 songs are hidden: 2 are in another library on this server."), "{:?}", h.texts);
+
+    // YouTube Music, and a playlist from it.
+    h.app.navigate(Route::YouTube(YtTab::Home));
+    h.until("YouTube Home", |a| matches!(a.ytm.pages.get(yview::HOME), Some(PageState::Ready(_))));
+    h.settle();
+    assert!(h.sees("Quick picks") && !h.sees("This library is empty"), "{:?}", h.texts);
+    h.click("Tidal Lights");
+    h.run_for(500);
+    assert!(h.sees("Undertow"), "{:?}", h.texts);
+    h.create("Sea songs", &[y2]);
+
+    // The Plex library's own pages still say why there is nothing.
+    for route in [Route::Home, Route::Library(LibTab::Albums), Route::Playlist(PL)] {
+        h.app.navigate(route);
+        h.settle();
+        assert!(h.sees("This library is empty"), "{:?}", h.texts);
+    }
+    h.open_library("mock-server-0001", "Music");
+    assert_eq!(h.rows(id), [p[0], y1, p[1]]);
+    assert_eq!(playlist_writes(&mock), 0);
+}
+
 #[test]
 fn youtube_off_hides_its_songs_without_a_request() {
     let _g = serial();

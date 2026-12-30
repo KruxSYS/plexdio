@@ -3875,7 +3875,14 @@ impl PlexdioApp {
             });
             return;
         };
-        if lib.is_empty() && !matches!(self.route, Route::Search) {
+        // YouTube Music and playlists on this device are there without anything in Plex.
+        let from_plex = match &self.route {
+            Route::Search | Route::YouTube(_) => false,
+            Route::Playlists => lib.local.is_empty(),
+            Route::Playlist(id) if is_local(*id) => false,
+            r => ytm::yt_detail(r).is_none(),
+        };
+        if lib.is_empty() && from_plex {
             ui.heading("Your library");
             ui.add_space(8.0);
             let msg = if self.sync.running {

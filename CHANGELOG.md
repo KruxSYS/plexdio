@@ -34,6 +34,7 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 - Opening another library of the same server deleted the downloads of the first one, and *Remove all* in Settings deleted those of every library on the server. Each library now keeps its own.
 - Casting a queue with YouTube songs sent their ids to the Plex server, which can't know them. The other player now gets the Plex songs, starting at the next one if a YouTube song was chosen; the whole queue is there again when playback returns to this device.
 - On a phone held sideways, a song's ••• menu was higher than the screen and its first entries, *Add to playlist* among them, could not be reached. It scrolls now.
+- While an empty Plex library was open, the YouTube Music tab only said that the library is empty. It works now, and so do playlists on this device.
 - After switching libraries, YouTube Music's Home stayed blank until the next start.
 - The hint on an empty playlist showed a box instead of a character on phones.
 
