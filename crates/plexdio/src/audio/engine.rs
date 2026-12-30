@@ -2435,7 +2435,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1100));
             core.handle(Command::PlayPlaylist(vec![yt("second", "ytMockSong6")], 0));
             assert_eq!(run(&mut core), ["second"]);
-            let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".audio")).collect();
+            let cached = || -> Vec<String> { std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".audio")).collect() };
+            // The download thread evicts after it has handed over the last bytes, so the song can
+            // end first.
+            let end = Instant::now() + Duration::from_secs(10);
+            while cached().len() > 1 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let names = cached();
             assert_eq!(names.len(), 1, "{names:?}");
             assert!(names[0].contains("ytMockSong6"), "the older song was evicted: {names:?}");
             let _ = std::fs::remove_dir_all(dir);
