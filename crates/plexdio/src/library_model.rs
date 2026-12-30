@@ -102,6 +102,9 @@ pub struct LibraryModel {
     /// YouTube Music songs, albums, artists and playlists (negative ids), when that is on. Kept
     /// apart from the Plex vectors above, which the Library tab, mixes and search index read.
     pub ext: crate::ytm::catalog::ExtCatalog,
+    /// Playlists kept on this device, as this library shows them, by title. Not part of
+    /// `playlists`, which is replaced with the server's after every sync and edit.
+    pub local: Vec<crate::local_playlists::View>,
 }
 
 #[derive(Default)]
@@ -351,7 +354,20 @@ impl LibraryModel {
         if id < 0 {
             return self.ext.playlists.get(&id);
         }
+        if crate::local_playlists::is_local(id) {
+            return self.local_view(id).map(|v| &v.playlist);
+        }
         self.playlists.iter().find(|p| p.id == id)
+    }
+
+    /// A playlist on this device.
+    pub fn local_view(&self, id: Id) -> Option<&crate::local_playlists::View> {
+        self.local.iter().find(|v| v.playlist.id == id)
+    }
+
+    /// The user's playlists: those on this device, then the server's (each by title).
+    pub fn user_playlists(&self) -> impl Iterator<Item = &Playlist> {
+        self.local.iter().map(|v| &v.playlist).chain(&self.playlists)
     }
 
     /// Tracks of an album in play order.

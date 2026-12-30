@@ -5,6 +5,7 @@ pub mod cover_art;
 pub mod discord;
 pub mod game;
 pub mod library_model;
+pub mod local_playlists;
 pub mod logging;
 pub mod paths;
 pub mod platform;
