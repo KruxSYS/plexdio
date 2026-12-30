@@ -128,6 +128,11 @@ Sound Scope:
   computer in original quality (Opus as 320 kbps MP3, which the player can decode). Downloaded
   playlists follow changes on the server. Downloaded songs play without a connection; plays made
   offline are reported once the server is back. Optional: download only on the home network.
+  Downloads of a library that is later deleted on the Plex server stay on disk: to remove them,
+  close Plexdio and delete the server's folder in `%LOCALAPPDATA%\Plexdio\offline` (portable:
+  `Data\cache\offline`) or, on Linux, `~/.cache/Plexdio/offline`; what you still keep from its other
+  libraries is downloaded again. On Android the folder is private to the app: only clearing the
+  app's storage removes it, and that deletes the playlists on this device too.
 - **Cast** (experimental): play on other Plex players on your account or server (Plexamp, Plex
   apps), several at once if you like. The now-playing bar shows and controls what they play;
   *This computer* takes the music back where they were.
