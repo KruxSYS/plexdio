@@ -523,7 +523,7 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Queue, shuffle/repeat, resume, timeline/scrobble/rating | ✅ tests + mock request log |
 | Radio page, autoplay, Home mixes, Fans also like | ✅ mock server (sonic on and off) + Wine |
 | Playlist editing (create/add/move/remove/rename/delete) | ✅ integration tests + Linux build against the mock |
-| Playlists on this device (mixed sources, offline edits, hidden songs, damaged/newer file, downloads) | ✅ unit and integration tests with the mock's request log + Linux build, desktop and touch |
+| Playlists on this device (mixed sources, offline edits, hidden songs, damaged/newer file, downloads) | ✅ unit and integration tests with the mock's request log + Linux build, desktop and touch; created, played and kept over a restart on the Windows 11 VM; created, edited and kept over a restart on an Android emulator (Plex songs only) |
 | Multi-select, library sorts/filters/jump bar, search keys | ✅ unit tests + Linux build against the mock |
 | Lyrics (LRC/TXT/JSON parsing, synced panel, cache) | ✅ unit tests + mock lyric streams |
 | Downloads (pins, resume, offline play, pending scrobbles) | ✅ integration tests + Linux build offline; download on Windows 11 VM |

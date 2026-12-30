@@ -832,7 +832,8 @@ fn playlist_drag(ui: &mut egui::Ui, ctx: &mut ViewCtx, playlist: Id, row: usize,
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         return;
     }
-    let over = ui.ctx().pointer_latest_pos().is_some_and(|p| rect.contains(p));
+    // Not the latest position: a finger has none any more in the frame it lifts.
+    let over = ui.ctx().pointer_interact_pos().is_some_and(|p| rect.contains(p));
     if !over {
         return;
     }

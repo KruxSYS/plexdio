@@ -29,7 +29,10 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ### Fixed
 
+- **Dragging a playlist's songs into a new order by touch** did nothing when the finger was lifted
+  (Android, and `--touch` with a touchscreen).
 - After switching libraries, YouTube Music's Home stayed blank until the next start.
+- The hint on an empty playlist showed a box instead of a character on phones.
 
 ## [0.6.0] - 2026-12-16
 

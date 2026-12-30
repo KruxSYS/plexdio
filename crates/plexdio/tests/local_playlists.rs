@@ -35,6 +35,9 @@ struct Harness {
     ctx: egui::Context,
     app: PlexdioApp,
     size: egui::Vec2,
+    /// Clicks and drags are a finger's: the pointer is gone as soon as it lifts, as egui-winit
+    /// reports it.
+    finger: bool,
     events: Vec<egui::Event>,
     /// Every text on screen in the last frame, and where.
     texts: Vec<(String, egui::Rect)>,
@@ -42,7 +45,7 @@ struct Harness {
 
 impl Harness {
     fn new(ctx: egui::Context, app: PlexdioApp) -> Self {
-        Self { ctx, app, size: egui::vec2(1180.0, 760.0), events: Vec::new(), texts: Vec::new() }
+        Self { ctx, app, size: egui::vec2(1180.0, 760.0), finger: false, events: Vec::new(), texts: Vec::new() }
     }
 
     fn frame(&mut self) {
@@ -102,6 +105,9 @@ impl Harness {
 
     fn button(&mut self, pos: egui::Pos2, button: egui::PointerButton, pressed: bool) {
         self.events.extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }]);
+        if self.finger && !pressed {
+            self.events.push(egui::Event::PointerGone);
+        }
         self.frame();
     }
 
@@ -236,6 +242,7 @@ fn open_as(layout: LayoutMode, config: Config, home: &PathBuf, mock: &MockServer
     let mut h = Harness::new(ctx, app);
     if layout == LayoutMode::Touch {
         h.size = egui::vec2(412.0, 915.0);
+        h.finger = true;
     }
     sign_in(&mut h, mock);
     h
