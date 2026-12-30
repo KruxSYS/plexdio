@@ -78,6 +78,12 @@ impl Harness {
             self.frame();
             std::thread::sleep(Duration::from_millis(5));
         }
+        // A character the fonts lack is drawn as an empty box.
+        let font = egui::FontId::proportional(14.0);
+        for (t, _) in &self.texts {
+            let missing: String = t.chars().filter(|c| !self.ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
+            assert!(missing.is_empty(), "no glyph for {missing:?} of “{t}”");
+        }
     }
 
     fn sees(&self, text: &str) -> bool {
@@ -1001,7 +1007,7 @@ fn a_mixed_playlist_by_touch() {
     h.click("Create");
     let id = local_id(&h, "Pocket mix").expect("created on this device");
     h.settle();
-    assert!(h.sees("This playlist is empty") && h.sees("⋮ → Add to playlist"));
+    assert!(h.sees("This playlist is empty") && h.sees("“Add to playlist” in a song's ••• menu"));
     audit(&h, "empty playlist");
 
     // A song's ⋮ sheet on another page: Add to playlist, then the playlist.

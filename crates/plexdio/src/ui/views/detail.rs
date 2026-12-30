@@ -282,7 +282,8 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         }
     }
     if ids.is_empty() && !p.smart {
-        let how = if ctx.is_touch() { "⋮ → Add to playlist" } else { "right-click → Add to playlist" };
+        let menu = if ctx.is_touch() { "•••" } else { "right-click" };
+        let how = format!("“Add to playlist” in a song's {menu} menu");
         if local.is_some() {
             let text = format!("This playlist is empty. Add songs with {how}, or a whole album or playlist with the + on its page. Plex and YouTube Music songs can be mixed.");
             ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).wrap());
