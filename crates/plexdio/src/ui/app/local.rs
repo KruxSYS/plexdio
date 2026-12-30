@@ -166,10 +166,10 @@ impl PlexdioApp {
         }
     }
 
-    /// Are there downloads whose playlist can't be read right now? Then nothing may be deleted as
-    /// "no longer wanted".
+    /// Are there downloads whose playlist can't be read right now (also when its file was set aside
+    /// as damaged)? Then nothing may be deleted as "no longer wanted".
     pub(super) fn local_pins_unsure(&self) -> bool {
-        let unread = self.local.locked().is_some() || self.library.as_ref().is_none_or(|l| l.is_empty());
+        let unread = self.local.notice().is_some() || self.library.as_ref().is_none_or(|l| l.is_empty());
         unread && self.offline_dl.pins.iter().any(|(_, id)| is_local(*id))
     }
 }

@@ -150,6 +150,9 @@ fn every_touch_target_is_at_least_48_dp() {
         let playlist = lib.playlists.iter().find(|p| !p.smart).map(|p| p.id).unwrap();
         (album, lib.artists[0].id, playlist, lib.album_track_ids(album))
     };
+    // A playlist on this device (`local_playlists.rs` covers one with YouTube songs).
+    let local = h.app.create_local_playlist("Pocket mix".into(), &tracks, false, None).expect("created");
+    h.app.banner = None;
     // Something playing, so the mini player shows on every page.
     h.app.act(UiAction::Play(tracks.clone(), 0));
     h.until("playback", |a| a.playback.track.is_some());
@@ -166,6 +169,7 @@ fn every_touch_target_is_at_least_48_dp() {
             ("album", Route::Album(album)),
             ("artist", Route::Artist(artist)),
             ("playlist", Route::Playlist(playlist)),
+            ("playlist on this device", Route::Playlist(local)),
             ("search", Route::Search),
             ("settings", Route::Settings),
         ];
@@ -204,12 +208,12 @@ fn every_touch_target_is_at_least_48_dp() {
                 h.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
                 h.settle();
             }
-            if name == "playlist" {
+            if name.starts_with("playlist ") || name == "playlist" {
                 // Edit mode: remove buttons and drag handles.
                 let edit = h.widgets().into_iter().filter(|r| r.height() >= 48.0 && r.width() >= 100.0 && r.width() < 200.0).min_by(|a, b| a.top().total_cmp(&b.top()));
                 if let Some(edit) = edit {
                     h.tap(edit.center());
-                    h.audit("playlist edit", &mut failures);
+                    h.audit(&format!("{name} edit"), &mut failures);
                 }
             }
         }

@@ -5,11 +5,13 @@
 
 use mockplex::{MockConfig, MockServer};
 use plexdio::audio::engine::PlayState;
+use plexdio::cache::db::LibraryDb;
+use plexdio::cache::offline::PinKind;
 use plexdio::config::Config;
 use plexdio::local_playlists::{is_local, Hidden};
 use plexdio::secure_store::{MemoryStore, SecretStore};
 use plexdio::ui::app::{LaunchOptions, PlexdioApp, Screen};
-use plexdio::ui::layout::LayoutMode;
+use plexdio::ui::layout::{self, LayoutMode};
 use plexdio::ui::runner::UiApp;
 use plexdio::ui::views::common::{Route, UiAction, YtTab};
 use plexdio::ui::views::youtube::{self as yview, PageState};
@@ -32,6 +34,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 struct Harness {
     ctx: egui::Context,
     app: PlexdioApp,
+    size: egui::Vec2,
     events: Vec<egui::Event>,
     /// Every text on screen in the last frame, and where.
     texts: Vec<(String, egui::Rect)>,
@@ -39,12 +42,12 @@ struct Harness {
 
 impl Harness {
     fn new(ctx: egui::Context, app: PlexdioApp) -> Self {
-        Self { ctx, app, events: Vec::new(), texts: Vec::new() }
+        Self { ctx, app, size: egui::vec2(1180.0, 760.0), events: Vec::new(), texts: Vec::new() }
     }
 
     fn frame(&mut self) {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             events: std::mem::take(&mut self.events),
             ..Default::default()
         };
@@ -128,13 +131,18 @@ impl Harness {
         self.settle();
     }
 
+    /// Everything that can be clicked or dragged, and where.
+    fn widgets(&self) -> Vec<egui::Rect> {
+        self.ctx.viewport(|vp| {
+            let w = &vp.prev_pass.widgets;
+            w.layer_ids().flat_map(|l| w.get_layer(l)).filter(|r| r.sense.interactive()).map(|r| r.rect).collect()
+        })
+    }
+
     /// The "+" (Add to playlist) button of a playlist page: the last of the small ones after the
     /// big Play button (Shuffle, Add to queue, Add to playlist).
     fn click_page_plus(&mut self) {
-        let rects: Vec<egui::Rect> = self.ctx.viewport(|vp| {
-            let w = &vp.prev_pass.widgets;
-            w.layer_ids().flat_map(|l| w.get_layer(l)).filter(|r| r.sense.interactive()).map(|r| r.rect).collect()
-        });
+        let rects = self.widgets();
         let play = rects.iter().find(|r| (r.width() - 46.0).abs() < 1.0 && (r.height() - 46.0).abs() < 1.0).expect("the Play button");
         let mut small: Vec<&egui::Rect> = rects.iter().filter(|r| (r.width() - 30.0).abs() < 1.0 && (r.center().y - play.center().y).abs() < 12.0 && r.left() > play.right()).collect();
         small.sort_by(|a, b| a.left().total_cmp(&b.left()));
@@ -204,18 +212,25 @@ fn home(tag: &str) -> PathBuf {
 
 /// The app on `home`, signed in with the Music library open.
 fn open(config: Config, home: &PathBuf, mock: &MockServer) -> Harness {
+    open_as(LayoutMode::Desktop, config, home, mock)
+}
+
+fn open_as(layout: LayoutMode, config: Config, home: &PathBuf, mock: &MockServer) -> Harness {
     std::env::set_var("PLEXDIO_HOME", home);
     let opts = LaunchOptions {
         plex_tv_url: Some(mock.url.clone()),
         no_browser: true,
         update_url: None,
-        layout: LayoutMode::Desktop,
+        layout,
         ytm_url: Some(mock.url.clone()),
     };
     let ctx = egui::Context::default();
     let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
     let app = PlexdioApp::new(&ctx, config, opts, store);
     let mut h = Harness::new(ctx, app);
+    if layout == LayoutMode::Touch {
+        h.size = egui::vec2(412.0, 915.0);
+    }
     sign_in(&mut h, mock);
     h
 }
@@ -887,4 +902,158 @@ fn badges_rename_drag_and_delete() {
     assert_eq!(local_id(&h, "Aardvark"), None);
     assert_ne!(h.app.route, Route::Playlist(id));
     assert_eq!(playlist_writes(&mock), 0);
+}
+
+/// The mock server's downloads on disk, as track ids.
+fn downloads() -> Vec<i64> {
+    let dir = plexdio::cache::offline::offline_dir("mock-server-0001");
+    let mut ids: Vec<i64> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str()?.split_once('.').filter(|(_, ext)| !ext.ends_with("part"))?.0.parse().ok()).collect())
+        .unwrap_or_default();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn a_download_takes_the_plex_songs_and_follows_edits() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("download", &mock);
+    let p = plex(&h);
+    let sorted = |ids: &[i64]| {
+        let mut v = ids.to_vec();
+        v.sort_unstable();
+        v
+    };
+    let id = h.create("Offline mix", &[p[0], raw_id("ytMockSong1"), p[1], raw_id(MATCHED)]);
+    let pin = (PinKind::Playlist, id);
+    h.app.act(UiAction::SetOffline(vec![pin], true));
+    h.until("the downloads", |_| downloads() == sorted(&p[..2]));
+
+    // More songs, a removed one, and one from another source: the folder follows.
+    h.app.act(UiAction::AddToPlaylist(id, vec![raw_id("ytMockSong2"), p[2]]));
+    h.until("the added song", |_| downloads() == sorted(&p[..3]));
+    h.app.act(UiAction::RemoveFromPlaylist(id, vec![0]));
+    h.until("the removal", |_| downloads() == sorted(&p[1..3]));
+    // An edit of a playlist that is not downloaded changes nothing.
+    let other = h.create("Streamed", &[p[3]]);
+    h.app.act(UiAction::AddToPlaylist(other, vec![p[4]]));
+    h.run_for(300);
+    assert_eq!(downloads(), sorted(&p[1..3]));
+
+    // A file that can't be used (a newer or a damaged one) must not cost the downloads.
+    drop(h);
+    let good = std::fs::read(file()).unwrap();
+    for bad in ["{\"version\": 9}", "{ \"version\": 1, \"playl"] {
+        std::fs::write(file(), bad).unwrap();
+        let mut h = open(Config::load(), &home("download"), &mock);
+        h.run_for(300);
+        assert!(h.app.library.as_ref().unwrap().local.is_empty());
+        assert_eq!(downloads(), sorted(&p[1..3]), "with {bad}");
+    }
+    std::fs::write(file(), good).unwrap();
+    let mut h = open(Config::load(), &home("download"), &mock);
+    assert_eq!(h.rows(id), [raw_id("ytMockSong1"), p[1], raw_id(MATCHED), raw_id("ytMockSong2"), p[2]]);
+    h.run_for(300);
+    assert_eq!(downloads(), sorted(&p[1..3]), "after a restart");
+
+    // Only Plex files were fetched. (YouTube's Home may still have been loading its artwork.)
+    let audio = |r: &mockplex::LoggedRequest| r.path.starts_with("/ytm/videoplayback") || r.path.starts_with("/youtubei/v1/player");
+    assert!(!mock.requests().iter().any(audio), "YouTube songs are not downloaded");
+
+    // Deleting the playlist deletes its downloads.
+    h.app.act(UiAction::DeletePlaylist(id));
+    h.settle();
+    h.click("Delete");
+    h.until("the downloads to go", |_| downloads().is_empty());
+    let db = LibraryDb::open(&plexdio::cache::db::db_path("mock-server-0001", mockplex::MUSIC_SECTION)).unwrap();
+    assert_eq!(db.pins().unwrap(), []);
+}
+
+#[test]
+fn a_mixed_playlist_by_touch() {
+    let _g = serial();
+    let mock = mock();
+    let _ = std::fs::remove_dir_all(home("touch"));
+    let mut h = open_as(LayoutMode::Touch, config(), &home("touch"), &mock);
+    h.app.set_ytm_enabled(true);
+    h.load_youtube();
+    let p = plex(&h);
+    let (y1, y2) = (raw_id("ytMockSong1"), raw_id("ytMockSong2"));
+    let title = |h: &Harness, id: i64| h.app.library.as_ref().unwrap().track(id).unwrap().title.to_string();
+    let mut small = Vec::new();
+    let mut audit = |h: &Harness, what: &str| small.extend(layout::audit_targets(&h.ctx).iter().map(|s| format!("{what} ({}x{}): {:?}", h.size.x, h.size.y, s.rect)));
+
+    // Made from the Playlists page.
+    h.app.navigate(Route::Playlists);
+    h.settle();
+    h.click("+  New playlist");
+    audit(&h, "new playlist dialog");
+    h.click("On this device");
+    h.type_text("Pocket mix");
+    h.click("Create");
+    let id = local_id(&h, "Pocket mix").expect("created on this device");
+    h.settle();
+    assert!(h.sees("This playlist is empty") && h.sees("⋮ → Add to playlist"));
+    audit(&h, "empty playlist");
+
+    // A song's ⋮ sheet on another page: Add to playlist, then the playlist.
+    h.app.act(UiAction::AddToPlaylist(id, vec![p[0], y1, p[1]]));
+    h.app.navigate(Route::Playlist(PL));
+    h.settle();
+    let more = |h: &Harness, id: i64| egui::pos2(h.size.x - 40.0, h.at(&title(h, id)).y + 10.0);
+    h.click_at(more(&h, p[2]), egui::PointerButton::Primary);
+    audit(&h, "song sheet");
+    h.click("Add to playlist");
+    assert!(h.count("On this device") == 1 && h.count("Plex server") == 1);
+    audit(&h, "add to playlist");
+    h.click("Pocket mix");
+    assert_eq!(h.rows(id), [p[0], y1, p[1], p[2]]);
+    h.app.act(UiAction::AddToPlaylist(id, vec![p[0], y2]));
+    h.settle();
+    assert!(h.sees("1 of these 2 songs are already in the playlist."));
+    audit(&h, "duplicates dialog");
+    h.click("Skip duplicates");
+    assert_eq!(h.rows(id), [p[0], y1, p[1], p[2], y2]);
+
+    // Both ways round, normal and in Edit mode.
+    h.app.banner = None;
+    for size in [egui::vec2(915.0, 412.0), egui::vec2(412.0, 915.0)] {
+        h.size = size;
+        h.app.navigate(Route::Playlists);
+        h.settle();
+        assert!(h.count("On this device") == 1);
+        audit(&h, "playlists");
+        h.app.navigate(Route::Playlist(id));
+        h.settle();
+        assert!(h.sees("On this device · 5 tracks"));
+        audit(&h, "playlist on this device");
+        h.click("Edit");
+        audit(&h, "edit mode");
+        if size.y > size.x {
+            break;
+        }
+        h.click("Done");
+    }
+    assert_eq!(h.count("YouTube"), 2, "YouTube rows are labelled");
+
+    // Drag a YouTube song by its handle onto the Plex one above it, then remove that one.
+    let (from, to) = (more(&h, y1), more(&h, p[0]));
+    h.drag(from, to);
+    assert_eq!(h.rows(id), [y1, p[0], p[1], p[2], y2]);
+    let y = h.at(&title(&h, p[0])).y + 10.0;
+    let cross = h.widgets().into_iter().filter(|r| r.contains(egui::pos2(r.center().x, y)) && (r.width() - 48.0).abs() < 1.0).min_by(|a, b| a.left().total_cmp(&b.left())).expect("the remove button");
+    h.click_at(cross.center(), egui::PointerButton::Primary);
+    assert_eq!(h.rows(id), [y1, p[1], p[2], y2]);
+    assert_eq!(stored("Pocket mix"), ["ytMockSong1".into(), p[1].to_string(), p[2].to_string(), "ytMockSong2".into()]);
+    h.click("Done");
+
+    // YouTube off: the hidden songs are explained here too.
+    h.app.set_ytm_enabled(false);
+    h.settle();
+    assert!(h.sees("2 songs are hidden: 2 need YouTube Music, which is off."));
+    audit(&h, "hidden songs");
+    assert_eq!(playlist_writes(&mock), 0);
+    small.dedup();
+    assert!(small.is_empty(), "touch targets under 48 dp:\n{}", small.join("\n"));
 }
