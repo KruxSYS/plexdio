@@ -787,6 +787,8 @@ impl PlexdioApp {
         self.library_gen += 1;
         self.library = None;
         self.library_ver += 1;
+        // YouTube pages refer to the catalog that went with the library.
+        self.ytm.reset_pages();
         self.art.reset();
         self.sync = SyncState::default();
         self.db_path = Some(path.clone());
@@ -1730,6 +1732,7 @@ impl PlexdioApp {
                 self.ask_new_playlist(ids, None)
             }
             UiAction::AddToPlaylist(pl, ids) => self.add_to_playlist(pl, ids, None, None),
+            UiAction::AddYtPlaylist(target, source) => self.ytm_add_playlist(target, source),
             UiAction::RemoveFromPlaylist(pl, rows) => {
                 self.selection.clear();
                 self.remove_from_playlist(pl, &rows)
@@ -4994,6 +4997,7 @@ impl UiApp for PlexdioApp {
             }
         }
         self.poll_radio();
+        self.ytm_finish_adds();
         self.poll_similar();
         if self.similar_job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(200));

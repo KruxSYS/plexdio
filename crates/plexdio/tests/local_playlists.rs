@@ -565,6 +565,161 @@ fn a_newer_file_and_a_failed_save_lose_nothing() {
     assert_eq!(stored("Solid").len(), 3);
 }
 
+/// The mock's YouTube playlist of three pages (four songs to a page), in order.
+const LONG: &str = "VLPLmockLongWayRound";
+
+fn long_songs() -> Vec<i64> {
+    ["9", "1", "5", "8", "2", "6", "3", "7", "4"].iter().map(|n| raw_id(&format!("ytMockSong{n}"))).collect()
+}
+
+/// Open a YouTube playlist's page; its first page of songs is loaded then.
+fn open_yt_playlist(h: &mut Harness, key: &str) -> i64 {
+    let id = h.app.library.as_mut().unwrap().ext.id(key);
+    h.app.navigate(Route::Playlist(id));
+    h.until("the YouTube playlist", |a| matches!(a.ytm.pages.get(key), Some(PageState::Ready(_))));
+    id
+}
+
+#[test]
+fn a_whole_youtube_playlist_is_loaded_to_its_end_first() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("whole", &mock);
+    let p = plex(&h);
+    let id = h.create("All of it", &[p[0]]);
+    let source = open_yt_playlist(&mut h, LONG);
+    h.app.act(UiAction::AddYtPlaylist(Some(id), source));
+    h.until("the whole playlist", |a| a.library.as_ref().unwrap().playlist(id).unwrap().items.len() > 1);
+    let mut want = vec![p[0]];
+    want.extend(long_songs());
+    assert_eq!(h.rows(id), want, "all three pages, in order, none swapped for a Plex track");
+    h.settle();
+    assert!(h.sees("Added 9 songs to “All of it”.") && !h.sees("could be loaded"));
+
+    // From the page's +, into a new playlist.
+    h.click_page_plus();
+    h.click("New playlist…");
+    assert!(h.sees("With 9 tracks") && h.sees("Kept only on this device"));
+    h.type_text("Copy");
+    h.click("Create");
+    assert_eq!(h.rows(local_id(&h, "Copy").unwrap()), long_songs());
+    assert_eq!(playlist_writes(&mock), 0);
+
+    // A playlist that fits on one page is not asked for more.
+    let browses = |m: &MockServer| m.with_ytm(|y| y.calls.iter().filter(|c| *c == "browse").count());
+    let before = browses(&mock);
+    let short = open_yt_playlist(&mut h, "VLPLmockCoastalDrive");
+    h.run_for(300);
+    assert_eq!(browses(&mock), before + 1);
+    h.app.act(UiAction::AddYtPlaylist(Some(id), short));
+    h.settle();
+    assert!(h.sees("These songs are already in the playlist."));
+}
+
+#[test]
+fn songs_that_could_not_be_loaded_are_reported() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("partly", &mock);
+    let id = h.create("Partly", &[]);
+    mock.with_ytm(|y| y.fail_more_from = Some(4));
+    let source = open_yt_playlist(&mut h, LONG);
+    h.run_for(300);
+    // Asked again for the add, and still failing.
+    h.app.act(UiAction::AddYtPlaylist(Some(id), source));
+    h.until("the songs there are", |a| !a.library.as_ref().unwrap().playlist(id).unwrap().items.is_empty());
+    h.settle();
+    assert_eq!(h.rows(id), long_songs()[..4]);
+    assert!(h.sees("Added 4 songs to “Partly”. Only the first 4 songs of “The Long Way Round” could be loaded."));
+
+    // One more page works now. The note is still there after the question about duplicates.
+    mock.with_ytm(|y| y.fail_more_from = Some(8));
+    h.app.act(UiAction::AddYtPlaylist(Some(id), source));
+    h.until("the question", |a| a.library.as_ref().unwrap().playlist(source).unwrap().items.len() == 8);
+    h.run_for(300);
+    assert!(h.sees("4 of these 8 songs are already in the playlist."));
+    h.click("Skip duplicates");
+    assert_eq!(h.rows(id), long_songs()[..8]);
+    assert!(h.sees("Added 4 songs to “Partly”. Only the first 8 songs of “The Long Way Round” could be loaded."));
+
+    // YouTube Music is turned off while the rest is loading: nothing is added.
+    h.app.act(UiAction::AddYtPlaylist(Some(id), source));
+    h.app.set_ytm_enabled(false);
+    h.run_for(300);
+    assert!(!h.sees("Skip duplicates"));
+    assert_eq!(stored("Partly").len(), 8);
+
+    // It works again: the last song comes too.
+    mock.with_ytm(|y| y.fail_more_from = None);
+    h.app.set_ytm_enabled(true);
+    let source = open_yt_playlist(&mut h, LONG);
+    h.app.act(UiAction::AddYtPlaylist(Some(id), source));
+    h.until("the end of the playlist", |a| a.library.as_ref().unwrap().playlist(source).unwrap().items.len() == 9);
+    h.run_for(100);
+    h.click("Skip duplicates");
+    assert_eq!(h.rows(id), long_songs());
+}
+
+#[test]
+fn a_whole_youtube_playlist_goes_to_plex_as_before() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("toplex", &mock);
+    let source = open_yt_playlist(&mut h, LONG);
+    h.app.act(UiAction::AddYtPlaylist(Some(PL), source));
+    h.until("the matched track on the server", |a| a.library.as_ref().unwrap().playlist(PL).unwrap().items.contains(&NEON_RAIN));
+    assert_eq!(h.app.overlay_entries(PL).len(), 8, "the others stay on this device");
+}
+
+#[test]
+fn whole_plex_playlists_are_added_in_the_order_shown() {
+    let _g = serial();
+    let mock = mock();
+    // The second playlist of the mock is a smart one here.
+    let smart = 501;
+    mock.with_library(|l| l.playlists.iter_mut().find(|p| p.id == smart as u64).unwrap().smart = true);
+    let mut h = start("plexlists", &mock);
+    let id = h.create("Merged", &[]);
+    h.app.navigate(Route::Playlist(smart));
+    h.settle();
+    assert!(h.sees("Smart playlist · 2 tracks"));
+    h.click_page_plus();
+    h.click("Merged");
+    let mut want = h.app.library.as_ref().unwrap().playlist(smart).unwrap().items.clone();
+    assert_eq!(h.rows(id), want);
+
+    // A Plex playlist with a YouTube song of this device in the middle.
+    let p = plex(&h);
+    let y = raw_id("ytMockSong3");
+    h.app.act(UiAction::AddToPlaylist(PL, vec![y]));
+    h.app.act(UiAction::MovePlaylistItem(PL, 5, 2));
+    h.app.banner = None;
+    h.app.navigate(Route::Playlist(PL));
+    h.settle();
+    h.click_page_plus();
+    h.click("Merged");
+    want.extend([p[0], p[1], y, p[2], p[3], p[4]]);
+    assert_eq!(h.rows(id), want);
+    assert_eq!(playlist_writes(&mock), 0);
+}
+
+#[test]
+fn youtube_pages_load_again_after_a_library_switch() {
+    let _g = serial();
+    let mock = mock();
+    let mut h = start("switch", &mock);
+    let id = h.create("Waiting", &[]);
+    let source = open_yt_playlist(&mut h, LONG);
+    h.app.act(UiAction::AddYtPlaylist(Some(id), source));
+    h.open_library("mock-server-0001", "Empty Music");
+    h.open_library("mock-server-0001", "Music");
+    h.until("the library", |a| a.library.as_ref().is_some_and(|l| l.playlist(PL).is_some()));
+    h.app.navigate(Route::YouTube(YtTab::Home));
+    h.run_for(500);
+    assert!(h.sees("Lighthouse Keeper"), "YouTube Music's Home shows its songs");
+    assert!(h.rows(id).is_empty(), "the add was dropped with the library it was asked in");
+}
+
 /// The playlist on this device called `title`.
 fn local_id(h: &Harness, title: &str) -> Option<i64> {
     h.app.library.as_ref().unwrap().local.iter().find(|v| &*v.playlist.title == title).map(|v| v.playlist.id)

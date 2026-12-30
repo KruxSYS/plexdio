@@ -232,7 +232,7 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
         // Touch: the buttons wrap, ⋮ opens a sheet, and Edit turns on remove buttons and drag handles.
         let editing = ctx.editing() == Some(id);
         ui.horizontal_wrapped(|ui| {
-            play_buttons(ui, ctx, &ids, None);
+            play_buttons_of(ui, ctx, &ids, None, yt.then_some(id));
             if !yt {
                 download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
             }
@@ -253,7 +253,7 @@ pub fn playlist_view(ui: &mut egui::Ui, ctx: &mut ViewCtx, id: Id) {
             }
         });
     } else { ui.horizontal(|ui| {
-        play_buttons(ui, ctx, &ids, None);
+        play_buttons_of(ui, ctx, &ids, None, yt.then_some(id));
         if !yt {
             download_button(ui, ctx, vec![(crate::cache::offline::PinKind::Playlist, id)], &ids);
         }

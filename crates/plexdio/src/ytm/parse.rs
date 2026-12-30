@@ -528,6 +528,7 @@ pub fn visitor_data(v: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn fixture(name: &str) -> Value {
         let path = format!(
@@ -535,6 +536,23 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_a_song_lists_own_token_continues_it() {
+        // Shapes of real playlist pages (December 2026), without their rows.
+        let next = json!({ "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "SONGS" } } } });
+        let related = json!([{ "nextContinuationData": { "continuation": "RELATED" } }]);
+        let first = |contents: Value| json!({ "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": { "sectionListRenderer": {
+            "contents": [{ "musicPlaylistShelfRenderer": { "contents": contents } }], "continuations": related } } } } });
+        assert_eq!(page(&first(json!([{}, next]))).continuation.as_deref(), Some("SONGS"));
+        assert_eq!(page(&first(json!([{}]))).continuation, None, "a playlist of one page");
+        let more = json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [{}, next] } }] });
+        assert_eq!(page(&more).continuation.as_deref(), Some("SONGS"));
+        let shelf = json!({ "continuationContents": { "musicShelfContinuation": { "contents": [], "continuations": [{ "nextContinuationData": { "continuation": "LIKED" } }] } } });
+        assert_eq!(page(&shelf).continuation.as_deref(), Some("LIKED"));
+        let shelves = json!({ "continuationContents": { "sectionListContinuation": { "contents": [], "continuations": related } } });
+        assert_eq!(page(&shelves).continuation, None);
     }
 
     #[test]

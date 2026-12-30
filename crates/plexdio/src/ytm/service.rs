@@ -30,7 +30,8 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Response {
     Page { key: String, result: Result<Page> },
-    More { key: String, result: Result<Page> },
+    /// `token` is the one the page was asked with.
+    More { key: String, token: String, result: Result<Page> },
     Search { query: String, result: Result<Page> },
 }
 
@@ -54,7 +55,7 @@ fn handle(client: &YtClient, db: Option<&CatalogDb>, req: Request) -> Option<Res
             if let (Ok(p), Some(db)) = (&result, db) {
                 db.save_songs(p.songs());
             }
-            Response::More { key, result }
+            Response::More { key, token, result }
         }
         Request::Radio(vid) => {
             let result = client.radio(&vid);

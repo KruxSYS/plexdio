@@ -88,6 +88,9 @@ pub enum UiAction {
     NewPlaylist(Vec<Id>),
     /// Append tracks to a playlist (asks first when some are already in it).
     AddToPlaylist(Id, Vec<Id>),
+    /// Add all songs of a YouTube playlist (the second id) to a playlist, or to a new one. Those
+    /// not loaded yet are fetched first.
+    AddYtPlaylist(Option<Id>, Id),
     /// Remove entries from a playlist, by playlist page table row.
     RemoveFromPlaylist(Id, Vec<usize>),
     /// Move a playlist entry from one table row to another.
@@ -363,6 +366,12 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, can_back: bool) -> bool {
 
 /// Play / shuffle / radio buttons for a collection.
 pub fn play_buttons(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], radio: Option<RadioSeed>) {
+    play_buttons_of(ui, ctx, ids, radio, None);
+}
+
+/// [`play_buttons`]; `yt_playlist` is the YouTube playlist being shown, whose songs may not all
+/// be in `ids` yet.
+pub fn play_buttons_of(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], radio: Option<RadioSeed>, yt_playlist: Option<Id>) {
     ui.horizontal(|ui| {
         if ctx.is_touch() {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -384,7 +393,10 @@ pub fn play_buttons(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], radio: Opt
         }
         let add = icons::button(ui, Icon::Plus, 30.0, false).on_hover_text("Add to playlist");
         if !ids.is_empty() {
-            egui::Popup::menu(&add).show(|ui| add_to_playlist_menu(ui, ctx, ids, None));
+            egui::Popup::menu(&add).show(|ui| match yt_playlist {
+                Some(source) => playlist_menu(ui, ctx, None, |target| UiAction::AddYtPlaylist(target, source)),
+                None => add_to_playlist_menu(ui, ctx, ids, None),
+            });
         }
     });
 }
@@ -435,9 +447,18 @@ pub fn download_button(ui: &mut egui::Ui, ctx: &mut ViewCtx, pins: Vec<crate::ca
 /// matching Plex track when there surely is one, otherwise into the playlist's overlay on this
 /// device (see `ytm::overlay`); a playlist on this device keeps them as they are.
 pub fn add_to_playlist_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], skip: Option<Id>) {
+    playlist_menu(ui, ctx, skip, |target| match target {
+        Some(pl) => UiAction::AddToPlaylist(pl, ids.to_vec()),
+        None => UiAction::NewPlaylist(ids.to_vec()),
+    });
+}
+
+/// The menu of [`add_to_playlist_menu`]; `add` is what picking a playlist (`None`: a new one)
+/// does.
+fn playlist_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, skip: Option<Id>, add: impl Fn(Option<Id>) -> UiAction) {
     ui.set_min_width(200.0);
     if ui.button("New playlist…").clicked() {
-        ctx.actions.push(UiAction::NewPlaylist(ids.to_vec()));
+        ctx.actions.push(add(None));
         ui.close();
     }
     let lists = ctx.lib.user_playlists().filter(|p| !p.smart && Some(p.id) != skip);
@@ -455,7 +476,7 @@ pub fn add_to_playlist_menu(ui: &mut egui::Ui, ctx: &mut ViewCtx, ids: &[Id], sk
             ui.label(RichText::new(place).small().color(theme::TEXT_DIM));
             for p in lists {
                 if ui.button(&*p.title).clicked() {
-                    ctx.actions.push(UiAction::AddToPlaylist(p.id, ids.to_vec()));
+                    ctx.actions.push(add(Some(p.id)));
                     ui.close();
                 }
             }

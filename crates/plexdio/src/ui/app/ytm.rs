@@ -6,6 +6,7 @@
 //! audio cache and no request to YouTube.
 
 use super::{setting_row, PlexdioApp};
+use crate::library_model::Id;
 use crate::ui::theme;
 use crate::ui::views::common::Route;
 use crate::ui::views::youtube::{self as yview, PageState};
@@ -15,8 +16,34 @@ use egui::RichText;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Continuation pages fetched at most for one long list (a long playlist).
-const MAX_MORE_PAGES: u32 = 40;
+/// Continuation pages fetched at most for one long list: YouTube playlists hold up to 5,000
+/// songs, 100 to a page.
+const MAX_MORE_PAGES: u32 = 60;
+
+/// A long playlist whose songs are not all loaded.
+struct More {
+    /// Token of the next page.
+    token: String,
+    /// Pages asked for so far.
+    pages: u32,
+    state: MoreState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MoreState {
+    Loading,
+    /// The page could not be loaded; adding the whole playlist tries again.
+    Failed,
+    /// [`MAX_MORE_PAGES`] reached.
+    Capped,
+}
+
+/// A whole YouTube playlist to add once its songs are loaded.
+struct PendingAdd {
+    source: Id,
+    /// The playlist it goes to; `None` for a new one.
+    target: Option<Id>,
+}
 
 /// Secure store name of the YouTube cookie that 0.4.x kept (removed at start-up, see
 /// [`forget_old_sign_in`]).
@@ -32,8 +59,10 @@ pub struct YtState {
     pub search: String,
     /// The search shown instead of the tab's Home, if any.
     pub query: Option<String>,
-    /// Continuation pages fetched per list.
-    more: HashMap<String, u32>,
+    /// Lists that are not loaded to their end, by page key.
+    more: HashMap<String, More>,
+    /// Whole playlists waiting for their songs, in the order asked.
+    adds: Vec<PendingAdd>,
     /// Settings → yt-dlp: what is installed, and the Install/Update job.
     pub ytdlp: Arc<std::sync::Mutex<YtdlpState>>,
     /// `Config::ytm_recent` as library ids (refreshed while the tab shows).
@@ -86,6 +115,7 @@ impl YtState {
             search: String::new(),
             query: None,
             more: HashMap::new(),
+            adds: Vec::new(),
             ytdlp: Default::default(),
             recent_ids: Vec::new(),
             seed: None,
@@ -97,10 +127,11 @@ impl YtState {
         self.service.is_some()
     }
 
-    /// Forget fetched pages.
-    fn reset_pages(&mut self) {
+    /// Forget fetched pages, and whole playlists waiting to be added.
+    pub(super) fn reset_pages(&mut self) {
         self.pages.clear();
         self.more.clear();
+        self.adds.clear();
         self.query = None;
     }
 }
@@ -220,13 +251,10 @@ impl PlexdioApp {
                     // Not a library_ver bump: that rebuilds Plex-side indexes (search, similar
                     // artists); YouTube pages are drawn straight from the catalog.
                     let view = lib.ext.ingest(&key, &page);
-                    // Long lists come in parts: fetch the rest.
-                    if let (Some(token), Some(s)) = (view.continuation.clone(), &self.ytm.service) {
-                        self.ytm.more.insert(key.clone(), 1);
-                        s.request(Request::More {
-                            key: key.clone(),
-                            token,
-                        });
+                    // Long playlists come in parts: fetch the rest.
+                    self.ytm.more.remove(&key);
+                    if let Some(token) = view.continuation.clone() {
+                        self.ytm_more(&key, token, 1);
                     }
                     self.ytm.pages.insert(key, PageState::Ready(view));
                 }
@@ -234,20 +262,22 @@ impl PlexdioApp {
                     self.ytm.pages.insert(key, PageState::Failed(e.to_string()));
                 }
             },
-            Response::More { key, result } => {
-                let Ok(page) = result else { return };
-                let Some(lib) = self.library.as_mut() else {
+            Response::More { key, token, result } => {
+                // Only the page being waited for: the list may have been loaded anew since.
+                let Some(more) = self.ytm.more.get_mut(&key).filter(|m| m.state == MoreState::Loading && m.token == token) else {
                     return;
                 };
+                let (Ok(page), Some(lib)) = (result, self.library.as_mut()) else {
+                    more.state = MoreState::Failed;
+                    return;
+                };
+                let pages = more.pages;
                 lib.ext.extend_playlist(&key, &page);
-                let n = self.ytm.more.entry(key.clone()).or_default();
-                *n += 1;
-                if let (Some(token), true, Some(s)) = (
-                    page.continuation.clone(),
-                    *n < MAX_MORE_PAGES,
-                    &self.ytm.service,
-                ) {
-                    s.request(Request::More { key, token });
+                match page.continuation {
+                    Some(token) => self.ytm_more(&key, token, pages + 1),
+                    None => {
+                        self.ytm.more.remove(&key);
+                    }
                 }
             }
             Response::Search { query, result } => {
@@ -266,6 +296,57 @@ impl PlexdioApp {
                     }
                 }
             }
+        }
+    }
+
+    /// Fetch page number `pages` of a long list, unless that is one too many.
+    fn ytm_more(&mut self, key: &str, token: String, pages: u32) {
+        let state = if pages > MAX_MORE_PAGES { MoreState::Capped } else { MoreState::Loading };
+        if let (MoreState::Loading, Some(s)) = (state, &self.ytm.service) {
+            s.request(Request::More { key: key.to_string(), token: token.clone() });
+        }
+        self.ytm.more.insert(key.to_string(), More { token, pages, state });
+    }
+
+    /// Add a whole YouTube playlist to `target` (`None`: a new playlist). Songs not loaded yet are
+    /// fetched first, also when that failed before.
+    pub(super) fn ytm_add_playlist(&mut self, target: Option<Id>, source: Id) {
+        let Some(key) = self.library.as_ref().and_then(|l| l.ext.yt_id(source)).map(str::to_string) else { return };
+        if let Some(m) = self.ytm.more.get(&key) {
+            if m.state == MoreState::Failed {
+                let (token, pages) = (m.token.clone(), m.pages);
+                self.ytm_more(&key, token, pages);
+            }
+            if self.ytm.more[&key].state == MoreState::Loading {
+                self.banner = Some(("Loading the rest of the playlist…".into(), false));
+            }
+        }
+        self.ytm.adds.push(PendingAdd { source, target });
+        self.ytm_finish_adds();
+    }
+
+    /// Add the next waiting playlist that is loaded (or can't be, any further). Adding can ask
+    /// something, so an open dialog is answered first.
+    pub(super) fn ytm_finish_adds(&mut self) {
+        if self.ytm.adds.is_empty() || self.dialog.is_some() {
+            return;
+        }
+        let Some(lib) = self.library.as_ref() else { return };
+        let more = |a: &PendingAdd| lib.ext.yt_id(a.source).and_then(|k| self.ytm.more.get(k));
+        let Some(i) = self.ytm.adds.iter().position(|a| more(a).is_none_or(|m| m.state != MoreState::Loading)) else { return };
+        let incomplete = more(&self.ytm.adds[i]).is_some();
+        let PendingAdd { source, target } = self.ytm.adds.remove(i);
+        let Some(p) = self.library.as_ref().and_then(|l| l.playlist(source)) else { return };
+        let ids = p.items.clone();
+        let note = incomplete.then(|| format!("Only the first {} of “{}” could be loaded.", super::plural_s(ids.len(), "song", "songs"), p.title));
+        if ids.is_empty() {
+            return;
+        }
+        // "Loading…" is over, also when a dialog comes next.
+        self.banner = None;
+        match target {
+            Some(pl) => self.add_to_playlist(pl, ids, None, note),
+            None => self.ask_new_playlist(ids, note),
         }
     }
 
