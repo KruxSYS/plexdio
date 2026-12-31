@@ -10,6 +10,11 @@ build a version that has no `## [x.y.z] - YYYY-MM-DD` section here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+Playlists on this device that mix Plex and YouTube Music songs, and downloads that survive a library
+switch. For Windows, Linux and Android.
+
 ### Added
 
 - **Playlists on this device**, mixing Plex and YouTube Music songs in one order. *New playlist* now
