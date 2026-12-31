@@ -93,6 +93,16 @@ impl Harness {
         self.texts.iter().any(|(t, _)| t.contains(text))
     }
 
+    /// Frames until `text` is on the screen (a page that loads over the network).
+    fn until_seen(&mut self, text: &str) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !self.sees(text) {
+            assert!(Instant::now() < end, "timed out waiting for “{text}”: {:?}", self.texts);
+            self.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn count(&self, text: &str) -> usize {
         self.texts.iter().filter(|(t, _)| t == text).count()
     }
@@ -575,8 +585,7 @@ fn an_empty_library_leaves_playlists_on_this_device_and_youtube() {
     h.settle();
     assert!(h.sees("Quick picks") && !h.sees("This library is empty"), "{:?}", h.texts);
     h.click("Tidal Lights");
-    h.run_for(500);
-    assert!(h.sees("Undertow"), "{:?}", h.texts);
+    h.until_seen("Undertow");
     h.create("Sea songs", &[y2]);
 
     // The Plex library's own pages still say why there is nothing.
@@ -836,8 +845,7 @@ fn youtube_pages_load_again_after_a_library_switch() {
     h.open_library("mock-server-0001", "Music");
     h.until("the library", |a| a.library.as_ref().is_some_and(|l| l.playlist(PL).is_some()));
     h.app.navigate(Route::YouTube(YtTab::Home));
-    h.run_for(500);
-    assert!(h.sees("Lighthouse Keeper"), "YouTube Music's Home shows its songs");
+    h.until_seen("Lighthouse Keeper");
     assert!(h.rows(id).is_empty(), "the add was dropped with the library it was asked in");
 }
 
