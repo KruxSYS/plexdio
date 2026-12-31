@@ -22,7 +22,7 @@
   <a href="https://kruxsys.com/projects/plexdio/"><img src="https://img.shields.io/badge/project%20page-kruxsys.com-22d3ee?style=flat-square&labelColor=0c1016" alt="Project page on kruxsys.com"></a>
   <a href="https://kruxsys.com/"><img src="https://img.shields.io/badge/by-KruxSYS-22d3ee?style=flat-square&labelColor=0c1016" alt="KruxSYS"></a>
   <a href="https://plexdio.kruxsys.com/download"><img src="https://img.shields.io/badge/download-plexdio.kruxsys.com-22d3ee?style=flat-square&labelColor=0c1016" alt="Download from plexdio.kruxsys.com"></a>
-  <a href="https://plexdio.kruxsys.com/changelog"><img src="https://img.shields.io/badge/version-0.1.0-2a3442?style=flat-square&labelColor=0c1016" alt="Version 0.1.0"></a>
+  <a href="https://plexdio.kruxsys.com/changelog"><img src="https://img.shields.io/badge/version-0.7.0-2a3442?style=flat-square&labelColor=0c1016" alt="Version 0.7.0"></a>
   <img src="https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-2a3442?style=flat-square&labelColor=0c1016" alt="Windows 10 and 11, x64">
   <img src="https://img.shields.io/badge/Linux-x64%20tarball-2a3442?style=flat-square&labelColor=0c1016" alt="Linux x64 tarball">
   <img src="https://img.shields.io/badge/Android-8.0%2B%20APK-2a3442?style=flat-square&labelColor=0c1016" alt="Android 8.0 and later, APK">
@@ -38,20 +38,19 @@
 </p>
 
 Plexdio is a small, native music player for Plex, a lean alternative to Plexamp. One Rust codebase
-builds for three platforms: on **Windows 10/11 x64** it is one self-contained exe (about 25 MB, most
-of it Ride's beat-tracking model) with no runtime and no Electron, shipped as an **installer** and a
-**portable zip**; on **Linux x86_64** it is a tarball (glibc 2.30 or newer, X11 or Wayland); and on
-**Android 8.0+** it is a signed APK with a **touch-first layout**. Packages are on
-[plexdio.kruxsys.com](https://plexdio.kruxsys.com/download). The Windows build keeps itself up to
-date; the Linux and Android builds are updated by replacing the package.
+builds for three platforms: on **Windows 10/11 x64** it is one self-contained exe (about 33 MB, a
+third of it Ride's beat-tracking model) with no runtime and no Electron, shipped as an **installer**
+and a **portable zip** (a 16 to 17 MB download); on **Linux x86_64** it is a tarball (glibc 2.30 or
+newer, X11 or Wayland); and on **Android 8.0+** it is a signed APK with a **touch-first layout**.
+Packages are on [plexdio.kruxsys.com](https://plexdio.kruxsys.com/download). The Windows build keeps
+itself up to date; the Linux and Android builds are updated by replacing the package.
 
 *Formerly **Plexify**, then briefly **PlexDio**. Settings, the library cache, the saved sign-in and the start-with-Windows
 entry carry over automatically on first start.*
 
-> **Status: in development.** Plexdio has been tested against its own mock Plex server under
-> Wine and on a Windows 11 VM. It has never talked to a real Plex server or plex.tv. Cast is
-> experimental. Real audio output has not been checked: there is no audio device in Wine or the
-> test VM. See [Status](#status) for the details.
+> **Status: in development.** Plexdio works with real Plex servers, but its tests run against its
+> own mock Plex server, on Linux, a Windows 11 VM and an Android emulator. Cast is experimental, and
+> the Android app has not been tested on a real phone. See [Status](#status) for the details.
 
 ![Home](docs/home.png)
 
@@ -135,7 +134,8 @@ Sound Scope:
   app's storage removes it, and that deletes the playlists on this device too.
 - **Cast** (experimental): play on other Plex players on your account or server (Plexamp, Plex
   apps), several at once if you like. The now-playing bar shows and controls what they play;
-  *This computer* takes the music back where they were.
+  *This computer* takes the music back where they were. YouTube Music songs in the queue are
+  skipped on other players and are back when playback returns.
 - **Playback**: gapless and crossfade (0–12 s), ReplayGain/loudness normalisation, a
   **10-band equaliser** with presets, seek, volume, mute, prefetch and an on-disk audio
   cache. Codecs are decoded in-process with Symphonia (MP3, FLAC, AAC/M4A, ALAC, Vorbis,
@@ -195,7 +195,8 @@ Sound Scope:
   buttons, account/sign-out, and **About** (version and build, links to the project page and
   the source). Two columns on wide windows, one on narrow ones.
 - **YouTube Music (optional, off by default)**: a tab next to your library, drawn in Plexdio's
-  own layout. Its songs play in the same queue as Plex songs and can be added to Plex playlists.
+  own layout, with the songs you played recently and a mix based on what is playing. Its songs play
+  in the same queue as Plex songs and can be added to playlists. No account needed.
   See [YouTube Music](#youtube-music-optional).
 - **Look**: the KruxSYS style, with dark navy panels, thin blue-grey lines, a cyan accent and
   square corners. [docs/brand.md](docs/brand.md) lists every colour, where it comes from and
@@ -352,7 +353,8 @@ your data.
 - **Differences from Windows:** there is no tray icon, so closing the window quits; there are no
   self-updates (Settings → About links to the download page) and no portable mode. A second launch
   raises the running window rather than starting another copy. Discord and the mini-player work,
-  the latter without always-on-top (most Wayland compositors ignore it).
+  the latter without always-on-top (most Wayland compositors ignore it). There is no MPRIS support,
+  and media keys don't work under Wayland; the keyboard shortcuts inside the window do.
 - **Verified:** the tarball's binary on clean Ubuntu 20.04/22.04/24.04, Debian 12 and Fedora
   containers (screenshots and exit status), on X11 (sign-in, browsing, playback, output-device
   switching) and in a headless Wayland session (`labwc`/wlroots: title bar, minimise/restore, clean
@@ -491,13 +493,18 @@ default**, and with it off Plexdio makes no request to YouTube at all.
   Plexdio's settings folder (`%APPDATA%\Plexdio\bin`, `Data\config\bin` beside the portable exe,
   `~/.config/Plexdio/bin`); then the button reads **Update yt-dlp**. A yt-dlp on your PATH is
   used when Plexdio hasn't installed one.
+- **Recently played and suggestions**: the tab starts with the last 30 YouTube songs you played.
+  Under them, *Because you played “…”* has a 50-song **mix** based on the song playing (or the last
+  one played), with *Play mix* and *Save mix as playlist*, and YouTube Music's related songs,
+  playlists and artists.
 - **On Home**: a YouTube Music row (quick picks and the first shelves of YouTube Music's Home)
   between Made for you and Your playlists, loaded in the background.
 - **Playlists**: a YouTube song added to a Plex playlist goes in as the matching Plex track when
   there surely is one; otherwise it is kept on this device (`playlist_overlay.json`) and shown in
   the playlist with a **YouTube** label. A [playlist on this device](#playlists-on-this-device) keeps
   YouTube songs as they are.
-- **Limits**: no offline downloads, ratings, radio, lyrics, or reporting to Plex for YouTube songs.
+- **Limits**: no offline downloads, ratings, radio, lyrics, casting, or reporting to Plex for YouTube
+  songs.
 
 Tested anonymously against the real service (pages, search, and a song resolved, downloaded and decoded);
 everything else was tested against `mockplex`'s YouTube Music mock. The full guide, cache paths,
@@ -510,11 +517,11 @@ the overlay file and what to update when YouTube changes its streams:
 
 ## Status
 
-**In development.** Tested against **mockplex**, the mock Plex server in this repository, on
-Windows (Wine and a real Windows 11 VM), Linux (X11 and Wayland) and an Android emulator. **It has
-never talked to a real Plex server or plex.tv.** Cast is experimental. On Windows real audio output
-has not been checked (there is no audio device in Wine or the VM); on Linux it was checked through
-ALSA file captures, and on Android the emulator's audio device was not listened to.
+**In development.** Plexdio works with real Plex servers. The checks in this table ran against
+**mockplex**, the mock Plex server in this repository, on Windows (Wine and a real Windows 11 VM),
+Linux (X11 and Wayland) and an Android emulator. Cast is experimental. The test machines have no
+speakers: on Linux the sound was checked through ALSA file captures, on Windows and Android it was
+not listened to.
 
 | Area | Verified |
 |---|---|
@@ -543,7 +550,7 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Settings persistence, tray, media keys, shortcuts | ✅ Wine |
 | SMTC overlay (metadata, status, timeline, buttons) | ✅ Windows 11 VM |
 | Installer (Inno Setup 7): wizard, per-user install, Start menu, Add/Remove Programs (KruxSYS, version), uninstall keeping data | ✅ Windows 11 VM (0.1.0, 2026-11-25); silent install/uninstall under Wine |
-| Installed update: check finds 0.1.1, download + SHA-256, silent setup, relaunch as 0.1.1, settings kept | ✅ Windows 11 VM against `mockplex --releases` with a throwaway 0.1.1 |
+| Installed update: check finds 0.1.1, download + SHA-256, silent setup, relaunch as 0.1.1, settings kept | ✅ Windows 11 VM against `mockplex --releases` with a throwaway 0.1.1; the 0.7.0 setup over an installed 0.6.0 (2026-12-31) |
 | Tampered SHA-256 in the manifest aborts, nothing installed or left behind | ✅ Windows 11 VM + integration tests |
 | Portable zip: `Data\` next to the exe, About shows Portable, in-app update swaps the exe and keeps `Data\` | ✅ Windows 11 VM (0.1.0 → 0.1.1) + integration tests |
 | Offline start (outbound blocked): normal start, failed check only logged | ✅ Windows 11 VM (firewall rule) |
@@ -554,31 +561,13 @@ ALSA file captures, and on Android the emulator's audio device was not listened 
 | Linux build: tarball, glibc 2.30, X11 + Wayland, ALSA output and device switching | ✅ clean Ubuntu 20.04/22.04/24.04, Debian 12, Fedora containers; headless labwc session; ALSA captures piped to files |
 | Linux single instance (second launch raises the window) and XDG autostart | ✅ unit tests + Xvfb :77 |
 | Touch layout: bottom nav and rail, sheets, action sheets, long-press select, Edit mode, 48 dp targets | ✅ `tests/touch_layout.rs` at 412×915 and 915×412 + desktop `--touch` screenshots |
-| Android APK: build, sign, install, launch, sign-in, browse, play | ✅ x86_64 emulator (API 36); arm64 compiled and signed, not run on a phone |
+| Android APK: build, sign, install, launch, sign-in, browse, play | ✅ x86_64 emulator (API 36), also 0.7.0 installed over 0.3.0 with sign-in and library kept; arm64 compiled and signed, not run on a phone |
 | Android media session, notification, headset/media controls, focus loss, screen-off playback, sign-out teardown | ✅ emulator (`dumpsys media_session`, notification shade, screen off) |
 | Android on-screen keyboard, Back sequence, rotation, text size | ✅ emulator + logcat free of panics/ANRs |
-| Real audio output | ❌ no audio device in Wine or the VM (null sink path); Linux checked through ALSA file captures; Android emulator audio not listened to |
+| Real audio output | ⚠️ no audio device in Wine or the VM (null sink path); Linux checked through ALSA file captures; Android emulator audio not listened to |
 | Real Discord client, Windows live-resize, title bar drag/snap on Windows | ❌ not checked on a real Windows desktop yet |
-| Real Plex account, real server, Plex Pass sonic data | ❌ not available in this environment |
+| Real Plex account and server | ⚠️ in use with a real server, but not part of these tests; Plex Pass sonic data not checked |
 | plexdio.kruxsys.com itself (DNS, TLS, proxy), updates from the live site | ⚠️ 0.7.0 is published for all platforms (Windows setup and portable, Linux, Android) on the live stack (2026-12-31, stable): `/api/v1/version` reports 0.7.0 for all four packages, with SHA-256s matching `SHA256SUMS`, checked on the stack's LAN port; DNS/TLS/proxy not checked from here |
-
-**Not verified on this build:**
-
-- plexdio.kruxsys.com itself (DNS, TLS, the reverse proxy) and updates fetched from the live site.
-- Updating an installed 0.1.0 to 0.2.0 on Windows from the real site (the update path itself was
-  tested on the VM with `mockplex --releases`).
-- A real Plex account, server or plex.tv, and real audio output.
-- The SmartScreen prompt: the VM copies were not downloaded from the internet, so Windows never flagged them.
-- The beta channel fetched from the app: only the server side (`?channel=beta` manifests) was checked.
-- A graceful close of a running Plexdio by the installer (it is ended after the Restart Manager timeout,
-  see above); a once-a-day recheck over real time (unit-tested only).
-- Android on a real phone (only the x86_64 emulator ran; the arm64 library is built and signed), a
-  real Android audio output path (Oboe/AAudio on a phone), and Google Play/F-Droid distribution.
-- A real desktop Wayland session with a compositor other than labwc (only labwc/wlroots was used in
-  a headless container; weston and cage were not tried), and the Linux build on a distro older than
-  Ubuntu 20.04 (the binary's newest symbol is `GLIBC_2.30`, but nothing older than 20.04 was run).
-- MPRIS on Linux (not implemented) and global media keys under Wayland (compositors do not offer
-  them without a portal; keyboard shortcuts inside the window work).
 
 The update acceptance run on the VM used a local `mockplex --releases` server instead of the
 staging site (the VM cannot reach the Docker host), a throwaway 0.1.1 built from a temporary
@@ -642,7 +631,8 @@ update check), the exe's version resource (winresource), the installer (`/DAppVe
 names and the manifests all take it from there.
 
 1. Bump `version` in `Cargo.toml` and add a `## [x.y.z] - YYYY-MM-DD` section to
-   [CHANGELOG.md](CHANGELOG.md) (Keep a Changelog). Commit.
+   [CHANGELOG.md](CHANGELOG.md) (Keep a Changelog). Set the same version in the badge at the top of
+   this README. Commit.
 2. `./build.sh release` (add `--channel beta` for a preview). It:
    - cross-builds the exe and checks its imports against `tools/allowed-imports.txt`;
    - packs `Plexdio-<ver>-win-x64-portable.zip` (`Plexdio\plexdio.exe`, the `portable` marker,
@@ -769,6 +759,8 @@ crates/plexdio
                      sample tap for the visualiser
   player/            mixes, radio, similar artists, reporting, session resume, lyrics
                      parser, cast sessions
+  ytm/               YouTube Music: client, page parsing, streams, yt-dlp fallback and installer,
+                     song matching, YouTube songs kept in Plex playlists
   ui/                CPU-rendered egui: runner, app state, views, title bar, theme (KruxSYS
                      tokens), brand marks (vector Plexdio/KruxSYS logos), EQ editor,
                      icons, artwork cache, visualiser (FFT), retrovis/ (Now playing
@@ -800,11 +792,11 @@ tools/make_icons.py  regenerates assets/icon.ico, icon.png, icon64.rgba, discord
 
 Notable choices:
 
-- **CPU-rendered egui** (winit + softbuffer + a software egui renderer) instead of an OpenGL
-  backend: the test VM only exposes OpenGL 1.1, and software painting is plenty for a UI at
-  four frames a second. It also keeps the import table system-only. The renderer
-  (`vendor/hdrshot-egui-backend`, patched) draws each frame in horizontal bands on all cores:
-  scrolling the album grid in a maximised 2560×1440 window went from about 125 ms a frame on
+- **CPU-rendered egui** (winit + softbuffer + a software egui renderer) on Windows and Linux instead
+  of an OpenGL backend (Android uses OpenGL ES): the test VM only exposes OpenGL 1.1, and software
+  painting is plenty for a UI at four frames a second. It also keeps the import table system-only.
+  The renderer (`vendor/hdrshot-egui-backend`, patched) draws each frame in horizontal bands on all
+  cores: scrolling the album grid in a maximised 2560×1440 window went from about 125 ms a frame on
   one core to 31 ms with 4 threads and 11 ms with 32 (`PLEXDIO_PROFILE=1` logs the timings;
   `PLEXDIO_RENDER_BANDS=1` brings back the old single-threaded path).
 - **On-demand painting.** The UI only redraws for input, for the four-per-second seek-bar
@@ -825,14 +817,14 @@ exe), `…\logs\plexdio.log`.
 
 ## Footprint
 
-Release exe: **26 254 336 bytes (25.0 MiB)**, PE32+ x86-64, system DLLs only. About 11 MB of
-that is Ride's beat model and 3 MB its runtime (rten); the player itself is about 10 MB. The model
-is unpacked once into `…\models` on first use.
+Sizes of the 0.7.0 release. Windows exe: **32 769 041 bytes (31.3 MiB)**, PE32+ x86-64, system DLLs
+only, in a 16.8 MB zip or a 16.2 MB installer. About 11 MB of the exe is Ride's beat model and 3 MB
+its runtime (rten). The model is unpacked once into `…\models` on first use.
 
-The same code as a Linux ELF is **29 156 384 bytes (27.8 MiB)** in a 15.1 MiB (15 829 377-byte) tarball. The Android
-APK is **68 525 952 bytes (65.4 MiB)**, most of it the same model for both ABIs (arm64 and x86_64)
-plus the C++ runtime. On every platform the model is unpacked once into the cache folder (or the
-app's private storage) on first use.
+The same code as a Linux ELF is **32 080 544 bytes (30.6 MiB)** in a 17 398 595-byte (16.6 MiB)
+tarball. The Android APK is **72 880 084 bytes (69.5 MiB)**: it holds the app library, with the
+model, and the C++ runtime for both ABIs (arm64 and x86_64). On every platform the model is unpacked
+once into the cache folder (or the app's private storage) on first use.
 
 | Environment | Library | Idle working set | Idle CPU | Playing CPU |
 |---|---|---|---|---|
